@@ -1,4 +1,13 @@
-"""审批业务逻辑：发起、待办、多级串签通过/驳回。"""
+"""【审批闭环 · 业务核心】发起、待办、多级串签通过/驳回 + 站内通知。
+
+状态机（面试可画）：
+  create → Instance(pending) + Task1(pending) + Task2..(waiting)
+  decide(approve) → 激活下一级 pending；无下一级则 Instance=approved
+  decide(reject)  → Instance=rejected，整单结束
+
+关键函数：create、decide
+路由：api/v1/endpoints/approvals.py（带 require_permissions）
+"""
 
 from __future__ import annotations
 
@@ -237,86 +246,88 @@ class ApprovalService:
 
     # ------------------------------------------------------------------ 写入
     async def create(self, current: CurrentUser, payload: ApprovalCreate) -> ApprovalRead:
-        template = await self._ensure_template(current.organization_id)
-        approver_ids = await self._resolve_approver_ids(current, payload)
-        names_preview = await self.users.names_by_ids(approver_ids)
+        # ===== 发起审批：主单 + 多级串签任务 + 通知第一审批人 =====
+        template = await self._ensure_template(current.organization_id)  # 保证有通用模板
+        approver_ids = await self._resolve_approver_ids(current, payload)  # 1～N 个审批人 ID
+        names_preview = await self.users.names_by_ids(approver_ids)  # 预取姓名做展示
 
-        instance = ApprovalInstance(
-            organization_id=current.organization_id,
-            template_id=template.id,
-            applicant_id=current.id,
-            business_type=payload.business_type,
-            business_data={
-                "title": payload.title.strip(),
-                "amount": float(payload.amount) if payload.amount is not None else None,
-                "reason": payload.reason,
-                "flow": [
+        instance = ApprovalInstance(  # 审批主单（一张单）
+            organization_id=current.organization_id,  # 租户
+            template_id=template.id,  # 使用的模板
+            applicant_id=current.id,  # 申请人 = 当前登录用户
+            business_type=payload.business_type,  # 业务类型（如 general）
+            business_data={  # JSON：标题金额事由 + 流程快照
+                "title": payload.title.strip(),  # 标题
+                "amount": float(payload.amount) if payload.amount is not None else None,  # 金额
+                "reason": payload.reason,  # 事由
+                "flow": [  # 串签链路快照，方便详情页展示
                     {
-                        "index": index,
-                        "approver_id": uid,
-                        "approver_name": names_preview.get(uid),
+                        "index": index,  # 第几级
+                        "approver_id": uid,  # 审批人 ID
+                        "approver_name": names_preview.get(uid),  # 审批人姓名
                     }
                     for index, uid in enumerate(approver_ids, start=1)
                 ],
             },
-            status="pending",
-            current_node=1,
+            status="pending",  # 整单进行中
+            current_node=1,  # 当前停在第 1 级
         )
-        await self.instances.add(instance)
+        await self.instances.add(instance)  # INSERT 主单（flush 后有 id）
 
-        for index, uid in enumerate(approver_ids, start=1):
+        for index, uid in enumerate(approver_ids, start=1):  # 为每一级建任务
             await self.tasks.add(
                 ApprovalTask(
-                    instance_id=instance.id,
-                    approver_id=uid,
-                    node_index=index,
-                    status="pending" if index == 1 else "waiting",
+                    instance_id=instance.id,  # 归属主单
+                    approver_id=uid,  # 这一级谁审
+                    node_index=index,  # 级数
+                    status="pending" if index == 1 else "waiting",  # 只有第1级立刻待办
                 )
             )
 
-        notify = NotificationService(self.session)
-        await notify.notify(
+        notify = NotificationService(self.session)  # 站内通知服务
+        await notify.notify(  # 通知第一审批人
             organization_id=current.organization_id,
-            user_id=approver_ids[0],
+            user_id=approver_ids[0],  # 第一级审批人
             title=f"待你审批：{payload.title.strip()}",
             content="有新的审批单据到达你的待办",
-            type="approval_todo",
-            link_type="approval",
-            link_id=instance.id,
+            type="approval_todo",  # 通知类型：待办
+            link_type="approval",  # 点击跳转类型
+            link_id=instance.id,  # 跳转到该审批
         )
 
-        await self.session.commit()
-        await self.session.refresh(instance)
+        await self.session.commit()  # 主单+任务+通知一起提交
+        await self.session.refresh(instance)  # 刷新时间等字段
 
         names = await self.users.names_by_ids([instance.applicant_id, approver_ids[0]])
-        return self._to_read(
+        return self._to_read(  # 转成列表/卡片用的 DTO
             instance, names, can_decide=False, current_approver_id=approver_ids[0]
         )
 
     async def decide(
         self, current: CurrentUser, instance_id: int, payload: ApprovalDecision
     ) -> ApprovalDetail:
+        # ===== 通过/驳回：必须是当前 pending 任务的审批人 =====
         instance = await self.instances.get_in_org(current.organization_id, instance_id)
-        if instance is None:
+        if instance is None:  # 不存在或不属于本企业
             raise NotFoundError("审批不存在")
-        if instance.status != "pending":
+        if instance.status != "pending":  # 已通过/已驳回不能再审
             raise BadRequestError("这条审批已经处理过了")
 
-        task = await self.tasks.pending_for(instance.id, current.id)
-        if task is None:
+        task = await self.tasks.pending_for(instance.id, current.id)  # 找「当前待我处理」任务
+        if task is None:  # 有审批权限但不是这张单当前待办人
             raise PermissionDenied("这条审批不在你的待办里")
 
-        approved = payload.action == "approve"
-        task.status = "approved" if approved else "rejected"
-        task.comment = payload.comment
-        task.handled_at = now_naive()
+        approved = payload.action == "approve"  # True=通过，False=驳回
+        task.status = "approved" if approved else "rejected"  # 更新本级任务状态
+        task.comment = payload.comment  # 审批意见
+        task.handled_at = now_naive()  # 处理时间
 
         notify = NotificationService(self.session)
-        title = str((instance.business_data or {}).get("title") or "审批")
+        title = str((instance.business_data or {}).get("title") or "审批")  # 通知标题用
 
-        if not approved:
+        if not approved:  # ----- 驳回：整单结束 -----
             instance.status = "rejected"
-            await notify.notify(
+            await notify.notify(  # 通知申请人
                 organization_id=current.organization_id,
                 user_id=instance.applicant_id,
                 title=f"审批已驳回：{title}",
@@ -325,16 +336,16 @@ class ApprovalService:
                 link_type="approval",
                 link_id=instance.id,
             )
-        else:
-            tasks = await self.tasks.list_for_instance(instance.id)
-            next_task = next(
+        else:  # ----- 通过：看有没有下一级 -----
+            tasks = await self.tasks.list_for_instance(instance.id)  # 该单全部任务
+            next_task = next(  # 找 node_index = 当前+1 的任务
                 (t for t in tasks if t.node_index == task.node_index + 1),
                 None,
             )
-            if next_task is not None:
-                next_task.status = "pending"
-                instance.current_node = next_task.node_index
-                await notify.notify(
+            if next_task is not None:  # 还有下一级 → 串签推进
+                next_task.status = "pending"  # 激活下一级待办
+                instance.current_node = next_task.node_index  # 主单当前节点前移
+                await notify.notify(  # 通知下一级审批人
                     organization_id=current.organization_id,
                     user_id=next_task.approver_id,
                     title=f"待你审批：{title}",
@@ -343,9 +354,9 @@ class ApprovalService:
                     link_type="approval",
                     link_id=instance.id,
                 )
-            else:
+            else:  # 已是最后一级 → 整单通过
                 instance.status = "approved"
-                await notify.notify(
+                await notify.notify(  # 通知申请人结果
                     organization_id=current.organization_id,
                     user_id=instance.applicant_id,
                     title=f"审批已通过：{title}",
@@ -355,5 +366,5 @@ class ApprovalService:
                     link_id=instance.id,
                 )
 
-        await self.session.commit()
-        return await self.get_detail(current, instance.id)
+        await self.session.commit()  # 状态 + 通知落库
+        return await self.get_detail(current, instance.id)  # 返回最新详情

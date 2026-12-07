@@ -1,147 +1,134 @@
-"""向量存取抽象层。
+# 【知识库 RAG · 向量检索】MySQL 存向量 + numpy 混合检索
+# 为何不用 Milvus：1G 机器跑不动；几万条内暴力检索够用；接口可替换
 
-默认实现把向量直接存在 MySQL 的 ``document_chunks.embedding`` 列（float32 字节串），
-检索时在应用层用 numpy 算余弦相似度。这样做的理由：
+from __future__ import annotations  # 延迟解析类型注解
 
-* 1 GiB 内存的机器跑不动 Milvus（standalone 常驻 4 GB+）
-* 几万条切片以内，numpy 暴力检索是毫秒级，完全够用
-* 接口固定，将来换成 Milvus 只需新增一个实现类
+import re  # 正则：拆中文/英文 token
+from dataclasses import dataclass  # 检索命中结果结构
 
-数据量到十万级以上、或需要多进程共享索引时，再实现 ``MilvusVectorStore``。
-"""
+import numpy as np  # 向量运算（余弦相似度）
+from sqlalchemy import select  # 构造 SELECT
+from sqlalchemy.ext.asyncio import AsyncSession  # 异步会话
 
-from __future__ import annotations
+from app.models.knowledge import Document, DocumentChunk  # 文档表、切片表
 
-import re
-from dataclasses import dataclass
+MAX_SCAN_ROWS = 5000  # 单次最多扫多少切片，防止知识库变大后一次查爆内存
 
-import numpy as np
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
-
-from app.models.knowledge import Document, DocumentChunk
-
-# 单次检索最多扫描的切片数，防止知识库变大后一次查爆内存
-MAX_SCAN_ROWS = 5000
-
-# 中文字符串与英文/数字串。中文按 2-gram 切，避免引入分词库
+# 匹配连续中文，或连续英文/数字；中文后续按 2-gram 切
 _TOKEN_RE = re.compile(r"[\u4e00-\u9fff]+|[A-Za-z0-9]+")
 
 
 @dataclass(slots=True)
 class ScoredChunk:
-    chunk: DocumentChunk
-    score: float
-    filename: str
+    chunk: DocumentChunk  # 命中的切片 ORM 对象
+    score: float  # 综合得分（向量+关键词）
+    filename: str  # 来源文件名（展示引用用）
 
 
 def encode_vector(vector: list[float]) -> bytes:
+    # list[float] → float32 字节串，写入 MySQL BLOB/VARBINARY
     return np.asarray(vector, dtype=np.float32).tobytes()
 
 
 def decode_vector(blob: bytes) -> np.ndarray:
+    # 库里的字节串 → numpy 一维向量
     return np.frombuffer(blob, dtype=np.float32)
 
 
 def tokenize(text: str) -> set[str]:
-    """极简分词：中文取 2-gram，英文/数字取整词。
-
-    不引第三方分词库（jieba 会多几 MB 且要维护词典），
-    对「报销标准」「500 元」这类检索场景足够。
-    """
-    tokens: set[str] = set()
-    for match in _TOKEN_RE.finditer((text or "").lower()):
-        segment = match.group()
-        if segment.isascii():
+    # 极简分词：中文 2-gram，英文/数字整词；不引 jieba 省内存
+    tokens: set[str] = set()  # 用集合去重
+    for match in _TOKEN_RE.finditer((text or "").lower()):  # 统一小写后找片段
+        segment = match.group()  # 当前匹配到的一段
+        if segment.isascii():  # 英文或数字
+            tokens.add(segment)  # 整词加入
+        elif len(segment) == 1:  # 单个汉字
             tokens.add(segment)
-        elif len(segment) == 1:
-            tokens.add(segment)
-        else:
+        else:  # 多字中文：切成相邻两字一组
             tokens.update(segment[i : i + 2] for i in range(len(segment) - 1))
     return tokens
 
 
 def keyword_score(query_tokens: set[str], content: str) -> float:
-    """关键词覆盖率：查询词有多大比例出现在片段里。"""
-    if not query_tokens:
+    # 关键词覆盖率 = 查询词落在片段里的比例
+    if not query_tokens:  # 查询没词可评
         return 0.0
-    return len(query_tokens & tokenize(content)) / len(query_tokens)
+    return len(query_tokens & tokenize(content)) / len(query_tokens)  # 交集 / 查询词数
 
 
 def _normalize(matrix: np.ndarray) -> np.ndarray:
-    norms = np.linalg.norm(matrix, axis=1, keepdims=True)
-    norms[norms == 0] = 1.0
-    return matrix / norms
+    # 按行 L2 归一化，便于用点积当余弦相似度
+    norms = np.linalg.norm(matrix, axis=1, keepdims=True)  # 每行模长
+    norms[norms == 0] = 1.0  # 避免除零
+    return matrix / norms  # 单位向量矩阵
 
 
 class MySQLVectorStore:
-    """基于 MySQL + numpy 的向量存储实现。"""
+    # 基于 MySQL + numpy 的向量存储实现（可日后换成 MilvusVectorStore）
 
     def __init__(self, session: AsyncSession) -> None:
-        self.session = session
+        self.session = session  # 当前请求的 DB 会话
 
     async def search(
         self,
-        organization_id: int,
-        query_vector: list[float],
+        organization_id: int,  # 租户隔离：只搜本企业
+        query_vector: list[float],  # 问题的 embedding 向量
         *,
-        query_text: str | None = None,
-        kb_ids: list[int] | None = None,
-        top_k: int = 5,
-        min_score: float = 0.0,
-        vector_weight: float = 0.7,
+        query_text: str | None = None,  # 原文问题（做关键词分）
+        kb_ids: list[int] | None = None,  # 限定知识库；None=本企业全部
+        top_k: int = 5,  # 返回前几条
+        min_score: float = 0.0,  # 低于此分丢弃
+        vector_weight: float = 0.7,  # 向量分权重；1=纯向量
     ) -> list[ScoredChunk]:
-        """混合检索：向量相似度 + 关键词覆盖率加权。
-
-        纯向量对「500 元」这类精确数字不够敏感，加一路关键词得分可以显著改善。
-        ``vector_weight`` 为 1 时退化为纯向量检索。
-        """
+        # ---------- ① 查本企业已就绪切片 ----------
         stmt = (
-            select(DocumentChunk, Document.filename)
-            .join(Document, Document.id == DocumentChunk.document_id)
+            select(DocumentChunk, Document.filename)  # 切片 + 文件名
+            .join(Document, Document.id == DocumentChunk.document_id)  # 关联文档表
             .where(
-                DocumentChunk.organization_id == organization_id,
-                DocumentChunk.embedding.is_not(None),
-                Document.status == "ready",
+                DocumentChunk.organization_id == organization_id,  # 租户条件
+                DocumentChunk.embedding.is_not(None),  # 必须有向量
+                Document.status == "ready",  # 文档入库成功才可检索
             )
         )
-        if kb_ids:
-            stmt = stmt.where(Document.kb_id.in_(kb_ids))
-        stmt = stmt.order_by(DocumentChunk.id).limit(MAX_SCAN_ROWS)
+        if kb_ids:  # 若指定了知识库 ID 列表
+            stmt = stmt.where(Document.kb_id.in_(kb_ids))  # 再过滤 kb
+        stmt = stmt.order_by(DocumentChunk.id).limit(MAX_SCAN_ROWS)  # 限制扫描量
 
-        rows = (await self.session.execute(stmt)).all()
-        if not rows:
+        rows = (await self.session.execute(stmt)).all()  # 执行查询
+        if not rows:  # 没有任何切片
             return []
 
-        matrix = np.vstack([decode_vector(row[0].embedding) for row in rows])
-        query = np.asarray(query_vector, dtype=np.float32)
+        # ---------- ② 解码向量，算余弦 ----------
+        matrix = np.vstack([decode_vector(row[0].embedding) for row in rows])  # N×D 矩阵
+        query = np.asarray(query_vector, dtype=np.float32)  # 问题向量
 
-        if matrix.shape[1] != query.shape[0]:
-            # 换过 embedding 模型时维度会不一致，直接视为不可比
-            return []
+        if matrix.shape[1] != query.shape[0]:  # 维度不一致（换过 embedding 模型）
+            return []  # 不可比，直接空结果
 
+        # 归一化后点积 = 余弦相似度
         cosine = _normalize(matrix) @ (query / (np.linalg.norm(query) or 1.0))
-        # 余弦可能为负，截断到 [0,1] 后与关键词得分同量纲
-        vector_scores = np.clip(cosine, 0.0, 1.0)
+        vector_scores = np.clip(cosine, 0.0, 1.0)  # 负相似截到 0，与关键词分同量纲
 
-        weight = min(max(vector_weight, 0.0), 1.0)
-        if query_text and weight < 1.0:
-            query_tokens = tokenize(query_text)
-            lexical = np.array(
+        # ---------- ③ 混合：向量分 + 关键词覆盖率 ----------
+        weight = min(max(vector_weight, 0.0), 1.0)  # 权重夹到 [0,1]
+        if query_text and weight < 1.0:  # 需要关键词支路时
+            query_tokens = tokenize(query_text)  # 问题分词
+            lexical = np.array(  # 每条切片的关键词分
                 [keyword_score(query_tokens, row[0].content) for row in rows],
                 dtype=np.float32,
             )
-            scores = weight * vector_scores + (1.0 - weight) * lexical
+            scores = weight * vector_scores + (1.0 - weight) * lexical  # 加权求和
         else:
-            scores = vector_scores
+            scores = vector_scores  # 纯向量
 
-        order = np.argsort(scores)[::-1][:top_k]
+        # ---------- ④ 取 top_k ----------
+        order = np.argsort(scores)[::-1][:top_k]  # 分数从高到低的下标
 
         results: list[ScoredChunk] = []
-        for index in order:
+        for index in order:  # 按排名组装结果
             score = float(scores[index])
-            if score < min_score:
+            if score < min_score:  # 低于阈值跳过
                 continue
-            chunk, filename = rows[int(index)]
+            chunk, filename = rows[int(index)]  # 还原切片与文件名
             results.append(ScoredChunk(chunk=chunk, score=score, filename=filename))
         return results

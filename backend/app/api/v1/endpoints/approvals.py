@@ -1,3 +1,13 @@
+"""【审批闭环 · 路由】/api/v1/approvals
+
+接口权限示例（面试可指给面试官看）：
+  列表/详情 → approval:read
+  发起       → approval:create
+  通过/驳回   → approval:approve
+
+真正状态推进在 ApprovalService.create / decide。
+"""
+
 from __future__ import annotations
 
 from typing import Annotated
@@ -16,6 +26,7 @@ from app.services.approval import ApprovalService
 
 router = APIRouter(prefix="/approvals", tags=["审批"])
 
+# 声明式权限：没有对应权限码的用户直接 403（超管除外）
 ReadApproval = Annotated[CurrentUser, Depends(require_permissions("approval:read"))]
 CreateApproval = Annotated[CurrentUser, Depends(require_permissions("approval:create"))]
 DecideApproval = Annotated[CurrentUser, Depends(require_permissions("approval:approve"))]

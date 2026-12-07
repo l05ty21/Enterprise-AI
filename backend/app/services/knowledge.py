@@ -1,4 +1,15 @@
-"""知识库业务逻辑：知识库 CRUD、文档入库（解析→切片→向量化）、检索。"""
+"""【知识库 RAG · 业务核心】
+
+入库链路 upload_document：
+  抽文本 extract_text → 切片 chunk_text → gateway.embed 向量化
+  → 写入 DocumentChunk.embedding（MySQL）
+
+问答链路（被 AIService 调用）：
+  search：问题 embed → MySQLVectorStore 混合检索
+  build_context：拼提示词上下文 + Citation 引用列表
+
+讲解打开：本文件 → ai/vector_store.py → services/ai.py(_with_rag) → ai/gateway.py
+"""
 
 from __future__ import annotations
 
@@ -197,73 +208,74 @@ class KnowledgeService:
 
     async def upload_document(
         self,
-        organization_id: int,
-        user_id: int,
-        kb_id: int,
-        filename: str,
-        data: bytes,
+        organization_id: int,  # 当前企业（租户）
+        user_id: int,  # 上传人
+        kb_id: int,  # 目标知识库
+        filename: str,  # 原始文件名
+        data: bytes,  # 文件二进制内容
     ) -> DocumentRead:
-        base = await self.bases.get_in_org(organization_id, kb_id)
-        if base is None:
+        # ===== RAG 入库主流程（面试重点，建议逐行讲）=====
+        base = await self.bases.get_in_org(organization_id, kb_id)  # 本企业内找知识库
+        if base is None:  # 找不到或不属于本企业
             raise NotFoundError("知识库不存在")
 
-        text = extract_text(filename, data)
-        pieces = chunk_text(text)
-        if not pieces:
+        text = extract_text(filename, data)  # ① 按后缀解析出纯文本（pdf/docx/txt…）
+        pieces = chunk_text(text)  # ② 切成小段，方便检索与控制 embedding 费用
+        if not pieces:  # 没有可索引文本
             raise BadRequestError("文档内容为空，未提取到可用文本")
 
-        truncated = False
-        if len(pieces) > MAX_CHUNKS_PER_DOC:
-            pieces = pieces[:MAX_CHUNKS_PER_DOC]
-            truncated = True
+        truncated = False  # 是否因上限截断
+        if len(pieces) > MAX_CHUNKS_PER_DOC:  # 切片过多会拖垮 1G 机器
+            pieces = pieces[:MAX_CHUNKS_PER_DOC]  # 只保留前 N 段
+            truncated = True  # 标记截断，写入 metadata
 
-        stored_path = self._save_file(organization_id, filename, data)
-        document = Document(
-            organization_id=organization_id,
-            kb_id=kb_id,
-            filename=filename,
-            file_path=stored_path,
-            file_type=extension_of(filename).lstrip(".") or None,
-            file_size=len(data),
-            status="processing",
-            chunk_count=0,
-            created_by=user_id,
+        stored_path = self._save_file(organization_id, filename, data)  # 原文件落到 uploads/
+        document = Document(  # 先建文档主记录
+            organization_id=organization_id,  # 租户
+            kb_id=kb_id,  # 所属知识库
+            filename=filename,  # 展示名
+            file_path=stored_path,  # 磁盘路径
+            file_type=extension_of(filename).lstrip(".") or None,  # 扩展名
+            file_size=len(data),  # 字节数
+            status="processing",  # 处理中（向量化尚未完成）
+            chunk_count=0,  # 切片数稍后回填
+            created_by=user_id,  # 上传人
         )
-        await self.docs.add(document)
-        await self.session.commit()
-        await self.session.refresh(document)
+        await self.docs.add(document)  # INSERT 文档行
+        await self.session.commit()  # 先提交，拿到 document.id
+        await self.session.refresh(document)  # 刷新 ORM 状态
 
         try:
-            vectors = await gateway.embed(
+            vectors = await gateway.embed(  # ③ 调 AI 网关批量向量化
                 self.session, organization_id=organization_id, texts=pieces
             )
-        except Exception as exc:  # noqa: BLE001 —— 失败也要落库，便于排查
-            document.status = "failed"
-            document.error_message = str(exc)[:2000]
-            await self.session.commit()
-            raise
+        except Exception as exc:  # noqa: BLE001 —— 失败也要落库便于排查
+            document.status = "failed"  # 标记失败
+            document.error_message = str(exc)[:2000]  # 截断错误信息
+            await self.session.commit()  # 保存失败状态
+            raise  # 继续抛给接口层
 
-        collection = f"kb_{kb_id}"
+        collection = f"kb_{kb_id}"  # 逻辑集合名（兼容日后向量库）
         for index, (piece, vector) in enumerate(zip(pieces, vectors, strict=False)):
-            self.session.add(
+            self.session.add(  # ④ 每个切片一行 + 向量字节
                 DocumentChunk(
-                    organization_id=organization_id,
-                    document_id=document.id,
-                    chunk_index=index,
-                    content=piece,
-                    vector_id=f"{document.id}:{index}",
-                    collection_name=collection,
-                    embedding_model=settings.AI_EMBEDDING_MODEL,
-                    embedding=encode_vector(vector),
-                    embedding_dim=len(vector),
-                    chunk_metadata={"truncated": truncated} if truncated else None,
+                    organization_id=organization_id,  # 租户
+                    document_id=document.id,  # 所属文档
+                    chunk_index=index,  # 第几段
+                    content=piece,  # 原文片段
+                    vector_id=f"{document.id}:{index}",  # 外部向量 ID 占位
+                    collection_name=collection,  # 集合名
+                    embedding_model=settings.AI_EMBEDDING_MODEL,  # 用的哪个 embedding
+                    embedding=encode_vector(vector),  # float32 字节写入 MySQL
+                    embedding_dim=len(vector),  # 维度，换模型时可校验
+                    chunk_metadata={"truncated": truncated} if truncated else None,  # 附加信息
                 )
             )
 
-        document.status = "ready"
-        document.chunk_count = len(pieces)
-        await self.session.commit()
-        return _to_document_read(document)
+        document.status = "ready"  # 全部切片入库成功
+        document.chunk_count = len(pieces)  # 回填切片数
+        await self.session.commit()  # 持久化切片 + 文档状态
+        return _to_document_read(document)  # 返回给前端的文档 DTO
 
     async def delete_document(self, organization_id: int, document_id: int) -> None:
         document = await self.docs.get_in_org(organization_id, document_id)
@@ -379,31 +391,32 @@ class KnowledgeService:
     # ---------------------------------------------------------------- 检索
     async def search(
         self,
-        organization_id: int,
-        query: str,
+        organization_id: int,  # 租户
+        query: str,  # 用户问题原文
         *,
-        kb_ids: list[int] | None = None,
-        top_k: int | None = None,
+        kb_ids: list[int] | None = None,  # 限定知识库；None=全部
+        top_k: int | None = None,  # 返回条数；None 用配置默认
     ) -> list[SearchHit]:
-        vector = (await gateway.embed(
+        # ===== RAG 检索：问题 embed → 混合检索 → SearchHit 列表 =====
+        vector = (await gateway.embed(  # 问题也要变成向量
             self.session, organization_id=organization_id, texts=[query]
-        ))[0]
-        hits = await self.vectors.search(
-            organization_id,
-            vector,
-            query_text=query,
-            kb_ids=kb_ids,
-            top_k=top_k or settings.RAG_TOP_K,
-            min_score=settings.RAG_MIN_SCORE,
-            vector_weight=settings.RAG_VECTOR_WEIGHT,
+        ))[0]  # embed 返回 list[list[float]]，取第一条
+        hits = await self.vectors.search(  # 调用 MySQLVectorStore 混合检索
+            organization_id,  # 只搜本企业
+            vector,  # 问题向量
+            query_text=query,  # 原文用于关键词支路
+            kb_ids=kb_ids,  # 可选知识库过滤
+            top_k=top_k or settings.RAG_TOP_K,  # TopK
+            min_score=settings.RAG_MIN_SCORE,  # 最低分阈值
+            vector_weight=settings.RAG_VECTOR_WEIGHT,  # 向量分权重
         )
-        return [
+        return [  # 转成 API 输出结构
             SearchHit(
-                chunk_id=hit.chunk.id,
-                document_id=hit.chunk.document_id,
-                filename=hit.filename,
-                content=hit.chunk.content,
-                score=round(hit.score, 4),
+                chunk_id=hit.chunk.id,  # 切片 ID
+                document_id=hit.chunk.document_id,  # 文档 ID
+                filename=hit.filename,  # 来源文件名
+                content=hit.chunk.content,  # 片段正文
+                score=round(hit.score, 4),  # 得分四舍五入
             )
             for hit in hits
         ]
@@ -416,29 +429,30 @@ class KnowledgeService:
         kb_ids: list[int] | None = None,
         top_k: int | None = None,
     ) -> tuple[str, list[Citation]]:
-        """把检索到的片段拼成提示词上下文，同时返回引用列表。"""
-        hits = await self.search(
+        # ===== 把检索结果变成「提示词上下文 + 前端引用」=====
+        # 返回值给 AIService._with_rag 使用
+        hits = await self.search(  # 先检索
             organization_id, query, kb_ids=kb_ids, top_k=top_k
         )
-        if not hits:
-            return "", []
+        if not hits:  # 没命中
+            return "", []  # 空上下文、空引用
 
-        blocks = []
-        for index, hit in enumerate(hits, start=1):
+        blocks = []  # 拼进 system 的文本块
+        for index, hit in enumerate(hits, start=1):  # [1] [2] 编号
             blocks.append(f"[{index}] 来源：{hit.filename}\n{hit.content}")
-        context = "\n\n".join(blocks)
+        context = "\n\n".join(blocks)  # 多段用空行拼接
 
-        citations = [
+        citations = [  # 前端展示「引用来源」卡片
             Citation(
                 document_id=hit.document_id,
                 filename=hit.filename,
                 chunk_id=hit.chunk_id,
                 score=hit.score,
-                snippet=hit.content[:SNIPPET_LENGTH],
+                snippet=hit.content[:SNIPPET_LENGTH],  # 摘要截断
             )
             for hit in hits
         ]
-        return context, citations
+        return context, citations  # (提示词文本, 引用列表)
 
     # ---------------------------------------------------------------- 文件
     @staticmethod

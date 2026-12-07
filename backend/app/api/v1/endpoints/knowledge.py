@@ -1,3 +1,9 @@
+"""【知识库 RAG · 路由】/api/v1/knowledge-bases
+
+薄层：鉴权 + 调 KnowledgeService。
+上传文档 / 检索 最终落到 services/knowledge.py 的 upload_document、search。
+"""
+
 from __future__ import annotations
 
 from typing import Annotated

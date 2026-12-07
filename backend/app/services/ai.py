@@ -1,3 +1,12 @@
+"""【AI 网关 · 业务层】模型配置 CRUD + 对话（可挂知识库 RAG）。
+
+RAG 挂接重点看：
+  _with_rag → KnowledgeService.build_context → 把资料塞进 system
+  chat / stream_chat → 再调 gateway.chat / stream_chat
+
+配置管理：API Key 加密入库，列表只回显脱敏后的 key。
+"""
+
 from __future__ import annotations
 
 import time
@@ -168,6 +177,7 @@ class AIService:
             raise BadRequestError("消息不能为空")
         return messages
 
+    # 检索到资料后塞进 system：要求按资料答，可用 [1][2] 标注，禁止瞎编
     RAG_PROMPT = (
         "以下是企业知识库中检索到的参考资料，请优先依据这些内容回答；"
         "如果资料不足以回答，请明确说明「知识库中没有找到相关内容」，不要编造。\n"
@@ -177,65 +187,66 @@ class AIService:
     async def _with_rag(
         self, organization_id: int, payload: ChatRequest
     ) -> tuple[list[dict[str, Any]], list[Citation]]:
-        """按需做一次向量检索，把命中的片段拼到 system 提示词里。"""
-        messages = self._build_messages(payload)
-        if payload.knowledge_base_ids is None:
-            return messages, []
+        # =====【RAG 挂接点】带 knowledge_base_ids 才检索，否则纯聊天=====
+        messages = self._build_messages(payload)  # 先把用户消息转成 OpenAI messages
+        if payload.knowledge_base_ids is None:  # 前端没勾选知识库
+            return messages, []  # 不检索，无引用
 
-        question = next(
+        question = next(  # 从后往前找最后一条用户问题
             (
                 item.content
                 for item in reversed(payload.messages)
                 if item.role == "user"
             ),
-            "",
+            "",  # 找不到则空串
         )
-        if not question:
+        if not question:  # 没有可检索的问题
             return messages, []
 
         context, citations = await KnowledgeService(self.session).build_context(
-            organization_id,
-            question,
-            kb_ids=payload.knowledge_base_ids or None,
+            organization_id,  # 本企业
+            question,  # 用户问题
+            kb_ids=payload.knowledge_base_ids or None,  # 勾选的知识库
         )
-        if context:
-            messages.insert(
+        if context:  # 有命中资料才注入 system
+            messages.insert(  # 插到最前面作为系统提示
                 0, {"role": "system", "content": self.RAG_PROMPT + context}
             )
-        return messages, citations
+        return messages, citations  # 给 chat/stream_chat 用
 
     async def chat(
         self, organization_id: int, user_id: int, payload: ChatRequest
     ) -> ChatResponse:
-        messages, citations = await self._with_rag(organization_id, payload)
-        started_at = time.perf_counter()
-        result = await gateway.chat(
+        # 非流式：先 RAG → 再 gateway.chat
+        messages, citations = await self._with_rag(organization_id, payload)  # 可选检索
+        started_at = time.perf_counter()  # 计时
+        result = await gateway.chat(  # 统一网关调 LLM
             self.session,
             organization_id=organization_id,
             user_id=user_id,
-            messages=messages,
-            config_id=payload.model_config_id,
+            messages=messages,  # 已可能含知识库 system
+            config_id=payload.model_config_id,  # 可选指定模型
             temperature=payload.temperature,
             max_tokens=payload.max_tokens,
         )
-        await self.session.commit()
+        await self.session.commit()  # 提交网关写入的用量日志
         return ChatResponse(
-            content=result.content,
-            model=result.model,
+            content=result.content,  # 模型回答正文
+            model=result.model,  # 实际模型名
             input_tokens=result.input_tokens,
             output_tokens=result.output_tokens,
-            latency_ms=int((time.perf_counter() - started_at) * 1000),
-            citations=citations,
+            latency_ms=int((time.perf_counter() - started_at) * 1000),  # 端到端耗时
+            citations=citations,  # 前端展示引用来源
         )
 
     async def stream_chat(
         self, organization_id: int, user_id: int, payload: ChatRequest
     ) -> tuple[AsyncIterator[str], list[Citation]]:
-        """返回 (增量文本流, 引用列表)。检索在流开始前完成，引用可先推给前端。"""
+        # 流式：检索在开始前完成，引用可先推前端；正文边生成边推
         messages, citations = await self._with_rag(organization_id, payload)
 
         async def token_stream() -> AsyncIterator[str]:
-            async for text in gateway.stream_chat(
+            async for text in gateway.stream_chat(  # 网关流式输出
                 self.session,
                 organization_id=organization_id,
                 user_id=user_id,
@@ -244,11 +255,10 @@ class AIService:
                 temperature=payload.temperature,
                 max_tokens=payload.max_tokens,
             ):
-                yield text
-            # 流正常结束后落库用量
-            await self.session.commit()
+                yield text  # 逐段给路由 → SSE/流式响应
+            await self.session.commit()  # 流正常结束后提交用量
 
-        return token_stream(), citations
+        return token_stream(), citations  # (文本流, 引用列表)
 
     # ---------------------------------------------------------------- 用量
     async def usage_summary(self, organization_id: int, days: int = 7) -> AIUsageSummary:

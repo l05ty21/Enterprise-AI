@@ -1,3 +1,11 @@
+"""【AI 网关 · 路由】/api/v1/ai
+
+- 模型配置（含 API Key）→ 需要 system:config
+- 对话 / 流式对话       → 需要 ai:chat
+
+对话若带 knowledge_base_ids，会走 AIService._with_rag（知识库 RAG）。
+"""
+
 from __future__ import annotations
 
 import json
