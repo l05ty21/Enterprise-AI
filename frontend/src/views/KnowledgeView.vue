@@ -36,6 +36,7 @@ const uploading = ref(false)
 const uploadProgress = ref<ResumableProgress | null>(null)
 /** 失败后仍保留，方便上传者看到断在哪 */
 const lastCheckpoint = ref<ResumableProgress | null>(null)
+const lastCheckpointTip = ref('')
 const lastUploadFileName = ref('')
 /** 上传成功后告诉上传者文件最终存哪儿 */
 const lastStored = ref<{
@@ -79,6 +80,13 @@ function statusTag(status: string): 'success' | 'danger' | 'warning' {
 
 function statusText(status: string): string {
   return { ready: '已就绪', failed: '失败', processing: '处理中', pending: '等待中' }[status] ?? status
+}
+
+function documentRowClassName({ row }: { row: KBDocument }): string {
+  if (lastStored.value && row.id === lastStored.value.documentId) {
+    return 'doc-row-just-uploaded'
+  }
+  return ''
 }
 
 async function loadBases(): Promise<void> {
@@ -207,6 +215,7 @@ async function handleUpload(options: UploadRequestOptions): Promise<void> {
   uploading.value = true
   lastUploadFileName.value = file.name
   lastCheckpoint.value = null
+  lastCheckpointTip.value = ''
   lastStored.value = null
   uploadProgress.value = {
     phase: 'init',
@@ -231,10 +240,12 @@ async function handleUpload(options: UploadRequestOptions): Promise<void> {
       (progress) => {
         uploadProgress.value = progress
         lastCheckpoint.value = progress
+        lastCheckpointTip.value = progress.positionLabel
       },
     )
     options.onSuccess(data)
     lastCheckpoint.value = null
+    lastCheckpointTip.value = ''
     const where =
       data.storage_label ||
       (data.storage_path ? `服务器 uploads/${data.storage_path}` : '')
@@ -260,7 +271,7 @@ async function handleUpload(options: UploadRequestOptions): Promise<void> {
   } catch (error) {
     // element-plus 的 onError 期望 UploadAjaxError，这里只关心「让上传组件进入失败态」
     ;(options.onError as (err: unknown) => void)(error)
-    const tip = lastCheckpoint.value?.positionLabel
+    const tip = lastCheckpointTip.value
     ElMessage.error(
       tip
         ? `${resolveErrorMessage(error, '上传失败')}。${tip}。请恢复网络后再次选择同一文件续传`
@@ -446,10 +457,7 @@ onMounted(loadBases)
           border
           stripe
           class="doc-table"
-          :row-class-name="
-            ({ row }) =>
-              lastStored && row.id === lastStored.documentId ? 'doc-row-just-uploaded' : ''
-          "
+          :row-class-name="documentRowClassName"
         >
           <el-table-column label="文件名" min-width="220">
             <template #default="{ row }">
