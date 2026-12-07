@@ -42,6 +42,39 @@ export interface SearchPayload {
   top_k?: number
 }
 
+export interface ResumableInitPayload {
+  filename: string
+  file_size: number
+  chunk_size?: number
+  file_hash?: string | null
+}
+
+export interface ResumableInitResult {
+  upload_id: string
+  chunk_size: number
+  total_chunks: number
+  uploaded_chunks: number[]
+}
+
+export interface ResumableStatus {
+  upload_id: string
+  filename: string
+  file_size: number
+  chunk_size: number
+  total_chunks: number
+  uploaded_chunks: number[]
+  completed_chunks: number
+  done: boolean
+}
+
+export interface ResumableChunkResult {
+  upload_id: string
+  chunk_index: number
+  uploaded_chunks: number[]
+  completed_chunks: number
+  done: boolean
+}
+
 export interface Citation {
   document_id: number
   filename: string

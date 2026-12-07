@@ -44,6 +44,44 @@ class DocumentRead(BaseModel):
     created_at: datetime | None = None
 
 
+# ---------------------------------------------------------------- 断点续传
+class ResumableInitRequest(BaseModel):
+    filename: str = Field(min_length=1, max_length=255)
+    file_size: int = Field(gt=0, le=20 * 1024 * 1024)
+    chunk_size: int | None = Field(
+        default=None, ge=64 * 1024, le=5 * 1024 * 1024, description="分片字节数，默认 1MB"
+    )
+    file_hash: str | None = Field(
+        default=None, max_length=128, description="可选，用于前端识别同一文件会话"
+    )
+
+
+class ResumableInitResponse(BaseModel):
+    upload_id: str
+    chunk_size: int
+    total_chunks: int
+    uploaded_chunks: list[int] = Field(default_factory=list)
+
+
+class ResumableStatusResponse(BaseModel):
+    upload_id: str
+    filename: str
+    file_size: int
+    chunk_size: int
+    total_chunks: int
+    uploaded_chunks: list[int]
+    completed_chunks: int
+    done: bool
+
+
+class ResumableChunkResponse(BaseModel):
+    upload_id: str
+    chunk_index: int
+    uploaded_chunks: list[int]
+    completed_chunks: int
+    done: bool
+
+
 # ---------------------------------------------------------------- 检索
 class SearchRequest(BaseModel):
     query: str = Field(min_length=1, max_length=500)

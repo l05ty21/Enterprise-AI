@@ -4,6 +4,10 @@ import type {
   KBDocument,
   KnowledgeBase,
   KnowledgeBasePayload,
+  ResumableChunkResult,
+  ResumableInitPayload,
+  ResumableInitResult,
+  ResumableStatus,
   SearchHit,
   SearchPayload,
 } from '@/types/knowledge'
@@ -30,7 +34,7 @@ export const knowledgeApi = {
     return apiClient.get<KBDocument[]>(`/knowledge-bases/${kbId}/documents`)
   },
 
-  /** 上传后服务端会同步做解析 + 向量化，大文件耗时较长，单独放宽超时 */
+  /** 整文件直传（兼容旧逻辑）；大文件请走断点续传 */
   uploadDocument(kbId: number, file: File) {
     const form = new FormData()
     form.append('file', file)
@@ -38,6 +42,39 @@ export const knowledgeApi = {
       headers: { 'Content-Type': 'multipart/form-data' },
       timeout: 300000,
     })
+  },
+
+  initUpload(kbId: number, payload: ResumableInitPayload) {
+    return apiClient.post<ResumableInitResult>(`/knowledge-bases/${kbId}/uploads`, payload)
+  },
+
+  getUploadStatus(kbId: number, uploadId: string) {
+    return apiClient.get<ResumableStatus>(`/knowledge-bases/${kbId}/uploads/${uploadId}`)
+  },
+
+  uploadChunk(kbId: number, uploadId: string, chunkIndex: number, blob: Blob) {
+    const form = new FormData()
+    form.append('chunk', blob, `chunk-${chunkIndex}.part`)
+    return apiClient.put<ResumableChunkResult>(
+      `/knowledge-bases/${kbId}/uploads/${uploadId}/chunks/${chunkIndex}`,
+      form,
+      {
+        headers: { 'Content-Type': 'multipart/form-data' },
+        timeout: 120000,
+      },
+    )
+  },
+
+  completeUpload(kbId: number, uploadId: string) {
+    return apiClient.post<KBDocument>(
+      `/knowledge-bases/${kbId}/uploads/${uploadId}/complete`,
+      null,
+      { timeout: 300000 },
+    )
+  },
+
+  abortUpload(kbId: number, uploadId: string) {
+    return apiClient.delete<MessageResponse>(`/knowledge-bases/${kbId}/uploads/${uploadId}`)
   },
 
   deleteDocument(kbId: number, documentId: number) {

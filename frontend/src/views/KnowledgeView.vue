@@ -20,6 +20,10 @@ import { knowledgeApi } from '@/api/knowledge'
 import { resolveErrorMessage } from '@/api/client'
 import { useAuthStore } from '@/stores/auth'
 import type { KBDocument, KnowledgeBase, SearchHit } from '@/types/knowledge'
+import {
+  uploadKnowledgeDocumentResumable,
+  type ResumableProgress,
+} from '@/utils/resumableUpload'
 
 const auth = useAuthStore()
 
@@ -29,6 +33,7 @@ const selectedId = ref<number | null>(null)
 const loadingBases = ref(false)
 const loadingDocs = ref(false)
 const uploading = ref(false)
+const uploadProgress = ref<ResumableProgress | null>(null)
 
 const dialogVisible = ref(false)
 const saving = ref(false)
@@ -183,9 +188,28 @@ async function removeDocument(row: KBDocument): Promise<void> {
 
 async function handleUpload(options: UploadRequestOptions): Promise<void> {
   if (!selectedId.value) return
+  const file = options.file as File
+  if (file.size > 20 * 1024 * 1024) {
+    ElMessage.warning('单文件不能超过 20 MB')
+    ;(options.onError as (err: unknown) => void)(new Error('file too large'))
+    return
+  }
   uploading.value = true
+  uploadProgress.value = {
+    phase: 'init',
+    percent: 0,
+    uploadedChunks: 0,
+    totalChunks: 1,
+    message: '准备断点续传…',
+  }
   try {
-    const { data } = await knowledgeApi.uploadDocument(selectedId.value, options.file)
+    const data = await uploadKnowledgeDocumentResumable(
+      selectedId.value,
+      file,
+      (progress) => {
+        uploadProgress.value = progress
+      },
+    )
     options.onSuccess(data)
     ElMessage.success(`「${data.filename}」已入库，共 ${data.chunk_count} 个切片`)
     await loadDocuments()
@@ -193,9 +217,12 @@ async function handleUpload(options: UploadRequestOptions): Promise<void> {
   } catch (error) {
     // element-plus 的 onError 期望 UploadAjaxError，这里只关心「让上传组件进入失败态」
     ;(options.onError as (err: unknown) => void)(error)
-    ElMessage.error(resolveErrorMessage(error, '上传失败'))
+    ElMessage.error(
+      `${resolveErrorMessage(error, '上传失败')}（可再次选择同一文件续传）`,
+    )
   } finally {
     uploading.value = false
+    uploadProgress.value = null
   }
 }
 
@@ -285,7 +312,7 @@ onMounted(loadBases)
           </div>
         </template>
 
-        <!-- 上传区 -->
+        <!-- 上传区（断点续传） -->
         <el-upload
           v-if="canCreate"
           drag
@@ -297,10 +324,27 @@ onMounted(loadBases)
         >
           <el-icon class="upload-icon"><UploadFilled /></el-icon>
           <div class="upload-text">
-            {{ uploading ? '正在解析并向量化…' : '把文件拖到这里，或点击选择' }}
+            {{
+              uploading
+                ? uploadProgress?.message || '正在分片上传…'
+                : '把文件拖到这里，或点击选择'
+            }}
           </div>
-          <div class="upload-hint">支持 txt / md / csv / pdf / docx，单文件不超过 20 MB</div>
+          <div class="upload-hint">
+            支持 txt / md / csv / pdf / docx，单文件不超过 20 MB；中断后选同一文件可续传
+          </div>
         </el-upload>
+        <div v-if="uploading && uploadProgress" class="upload-progress">
+          <el-progress
+            :percentage="uploadProgress.percent"
+            :stroke-width="10"
+            :status="uploadProgress.phase === 'done' ? 'success' : undefined"
+          />
+          <div class="upload-progress-meta">
+            {{ uploadProgress.uploadedChunks }}/{{ uploadProgress.totalChunks }} 分片 ·
+            {{ uploadProgress.message }}
+          </div>
+        </div>
 
         <!-- 文档列表 -->
         <el-table v-loading="loadingDocs" :data="documents" border stripe class="doc-table">
@@ -494,6 +538,16 @@ onMounted(loadBases)
   margin-top: 4px;
   font-size: 12px;
   color: #a8abb2;
+}
+
+.upload-progress {
+  margin: -8px 0 16px;
+}
+
+.upload-progress-meta {
+  margin-top: 6px;
+  font-size: 12px;
+  color: #909399;
 }
 
 .doc-table {

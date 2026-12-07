@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="540" viewBox="0 0 960 540">
+  <rect width="960" height="540" fill="#f7f8fa"/>
+  <text x="480" y="42" text-anchor="middle" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="26" font-weight="700" fill="#111">ESP32-S3  DHT11 •ø:</text>
+  <text x="480" y="72" text-anchor="middle" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="14" fill="#666">(Õ˘Õ\¶øq 3 9sÔ</text>
+
+  <!-- ESP32 board -->
+  <rect x="70" y="120" width="320" height="280" rx="12" fill="#1a1a1a" stroke="#333" stroke-width="2"/>
+  <rect x="100" y="145" width="140" height="90" rx="6" fill="#c0c4c8" stroke="#888"/>
+  <text x="170" y="195" text-anchor="middle" font-family="Arial, sans-serif" font-size="12" fill="#222">ESP32-S3</text>
+  <text x="170" y="215" text-anchor="middle" font-family="Arial, sans-serif" font-size="11" fill="#444">N16R8</text>
+  <circle cx="280" cy="170" r="8" fill="#222" stroke="#555"/>
+  <text x="280" y="195" text-anchor="middle" font-family="Microsoft YaHei, sans-serif" font-size="11" fill="#ddd">RST</text>
+  <circle cx="320" cy="170" r="8" fill="#222" stroke="#555"/>
+  <text x="320" y="195" text-anchor="middle" font-family="Microsoft YaHei, sans-serif" font-size="11" fill="#ddd">BOOT</text>
+  <rect x="300" y="230" width="55" height="18" rx="3" fill="#222" stroke="#666"/>
+  <rect x="300" y="258" width="55" height="18" rx="3" fill="#222" stroke="#666"/>
+  <text x="327" y="290" text-anchor="middle" font-family="Arial, sans-serif" font-size="10" fill="#aaa">Type-C</text>
+
+  <!-- left pin labels -->
+  <rect x="55" y="250" width="18" height="18" rx="2" fill="#d4af37"/>
+  <rect x="55" y="280" width="18" height="18" rx="2" fill="#d4af37"/>
+  <rect x="55" y="310" width="18" height="18" rx="2" fill="#d4af37"/>
+  <text x="95" y="264" font-family="Consolas, monospace" font-size="14" fill="#7CFC00">3V3</text>
+  <text x="95" y="294" font-family="Consolas, monospace" font-size="14" fill="#ffeb3b">GPIO4</text>
+  <text x="95" y="324" font-family="Consolas, monospace" font-size="14" fill="#eee">GND</text>
+
+  <!-- DHT11 module -->
+  <rect x="620" y="170" width="240" height="180" rx="10" fill="#1565c0" stroke="#0d47a1" stroke-width="2"/>
+  <rect x="680" y="195" width="90" height="70" rx="4" fill="#64b5f6" stroke="#90caf9"/>
+  <text x="725" y="235" text-anchor="middle" font-family="Arial, sans-serif" font-size="13" fill="#0d47a1">DHT11</text>
+  <circle cx="820" cy="220" r="6" fill="#ff5252"/>
+  <text x="820" y="245" text-anchor="middle" font-family="Microsoft YaHei, sans-serif" font-size="11" fill="#e3f2fd">5êo</text>
+
+  <!-- DHT pins -->
+  <rect x="600" y="250" width="22" height="16" rx="2" fill="#d4af37"/>
+  <rect x="600" y="285" width="22" height="16" rx="2" fill="#d4af37"/>
+  <rect x="600" y="320" width="22" height="16" rx="2" fill="#d4af37"/>
+  <text x="640" y="263" font-family="Consolas, monospace" font-size="14" fill="#fff">VCC</text>
+  <text x="640" y="298" font-family="Consolas, monospace" font-size="14" fill="#fff">DAT</text>
+  <text x="640" y="333" font-family="Consolas, monospace" font-size="14" fill="#fff">GND</text>
+
+  <!-- wires -->
+  <path d="M 55 259 C 280 259, 380 259, 600 258" fill="none" stroke="#e53935" stroke-width="5" stroke-linecap="round"/>
+  <path d="M 55 289 C 280 289, 400 300, 600 293" fill="none" stroke="#fbc02d" stroke-width="5" stroke-linecap="round"/>
+  <path d="M 55 319 C 280 319, 380 330, 600 328" fill="none" stroke="#212121" stroke-width="5" stroke-linecap="round"/>
+
+  <!-- legend -->
+  <rect x="120" y="430" width="720" height="80" rx="10" fill="#fff" stroke="#ddd"/>
+  <circle cx="160" cy="455" r="8" fill="#e53935"/>
+  <text x="180" y="460" font-family="Microsoft YaHei, sans-serif" font-size="15" fill="#222">¢øESP32 Ñ 3V3 í DHT11 Ñ VCCõ5	</text>
+  <circle cx="160" cy="485" r="8" fill="#fbc02d"/>
+  <text x="180" y="490" font-family="Microsoft YaHei, sans-serif" font-size="15" fill="#222">ƒøESP32 Ñ GPIO4 í DHT11 Ñ DATpn	</text>
+  <circle cx="560" cy="455" r="8" fill="#212121"/>
+  <text x="580" y="460" font-family="Microsoft YaHei, sans-serif" font-size="15" fill="#222">—øESP32 Ñ GND í DHT11 Ñ GND0	</text>
+  <text x="560" y="490" font-family="Microsoft YaHei, sans-serif" font-size="14" fill="#c62828">ËVCC å GND ˝•Õ</text>
+</svg>

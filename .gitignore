@@ -31,6 +31,10 @@ dist-ssr/
 !.vscode/extensions.json
 *.swp
 
+# ---- Office 打开时的临时锁文件（~$xxx.pptx / .docx）----
+~$*
+docs/~$*
+
 # ---- 运行时产物 ----
 logs/
 *.log

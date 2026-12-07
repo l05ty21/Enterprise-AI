@@ -12,6 +12,10 @@ from app.schemas.knowledge import (
     KnowledgeBaseCreate,
     KnowledgeBaseRead,
     KnowledgeBaseUpdate,
+    ResumableChunkResponse,
+    ResumableInitRequest,
+    ResumableInitResponse,
+    ResumableStatusResponse,
     SearchHit,
     SearchRequest,
 )
@@ -105,6 +109,82 @@ async def upload_document(
         file.filename or "未命名文档",
         data,
     )
+
+
+@router.post(
+    "/{kb_id}/uploads",
+    response_model=ResumableInitResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="初始化断点续传会话",
+)
+async def init_resumable_upload(
+    kb_id: int, payload: ResumableInitRequest, current: CreateKB, db: DBDep
+) -> ResumableInitResponse:
+    return await KnowledgeService(db).init_resumable_upload(
+        current.organization_id, current.id, kb_id, payload
+    )
+
+
+@router.get(
+    "/{kb_id}/uploads/{upload_id}",
+    response_model=ResumableStatusResponse,
+    summary="查询已上传分片（用于续传）",
+)
+async def resumable_status(
+    kb_id: int, upload_id: str, current: CreateKB, db: DBDep
+) -> ResumableStatusResponse:
+    return await KnowledgeService(db).resumable_status(
+        current.organization_id, kb_id, upload_id
+    )
+
+
+@router.put(
+    "/{kb_id}/uploads/{upload_id}/chunks/{chunk_index}",
+    response_model=ResumableChunkResponse,
+    summary="上传单个分片",
+)
+async def upload_resumable_chunk(
+    kb_id: int,
+    upload_id: str,
+    chunk_index: int,
+    current: CreateKB,
+    db: DBDep,
+    chunk: Annotated[UploadFile, File(description="分片二进制")],
+) -> ResumableChunkResponse:
+    data = await chunk.read()
+    if not data:
+        raise BadRequestError("分片内容为空")
+    return await KnowledgeService(db).save_resumable_chunk(
+        current.organization_id, kb_id, upload_id, chunk_index, data
+    )
+
+
+@router.post(
+    "/{kb_id}/uploads/{upload_id}/complete",
+    response_model=DocumentRead,
+    status_code=status.HTTP_201_CREATED,
+    summary="合并分片并入库（解析 / 切片 / 向量化）",
+)
+async def complete_resumable_upload(
+    kb_id: int, upload_id: str, current: CreateKB, db: DBDep
+) -> DocumentRead:
+    return await KnowledgeService(db).complete_resumable_upload(
+        current.organization_id, current.id, kb_id, upload_id
+    )
+
+
+@router.delete(
+    "/{kb_id}/uploads/{upload_id}",
+    response_model=MessageResponse,
+    summary="取消断点续传会话",
+)
+async def abort_resumable_upload(
+    kb_id: int, upload_id: str, current: CreateKB, db: DBDep
+) -> MessageResponse:
+    await KnowledgeService(db).abort_resumable_upload(
+        current.organization_id, kb_id, upload_id
+    )
+    return MessageResponse(message="上传会话已取消")
 
 
 @router.delete(

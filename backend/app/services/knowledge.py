@@ -24,8 +24,13 @@ from app.schemas.knowledge import (
     KnowledgeBaseCreate,
     KnowledgeBaseRead,
     KnowledgeBaseUpdate,
+    ResumableChunkResponse,
+    ResumableInitRequest,
+    ResumableInitResponse,
+    ResumableStatusResponse,
     SearchHit,
 )
+from app.services.resumable_upload import ResumableUploadStore
 from app.utils.documents import chunk_text, extension_of, extract_text
 
 logger = logging.getLogger(__name__)
@@ -242,6 +247,102 @@ class KnowledgeService:
         self._remove_file(document.file_path)
         await self.docs.delete(document)
         await self.session.commit()
+
+    # ---------------------------------------------------------------- 断点续传
+    async def init_resumable_upload(
+        self,
+        organization_id: int,
+        user_id: int,
+        kb_id: int,
+        payload: ResumableInitRequest,
+    ) -> ResumableInitResponse:
+        base = await self.bases.get_in_org(organization_id, kb_id)
+        if base is None:
+            raise NotFoundError("知识库不存在")
+        store = ResumableUploadStore()
+        session = store.create(
+            organization_id=organization_id,
+            kb_id=kb_id,
+            user_id=user_id,
+            filename=payload.filename.strip(),
+            file_size=payload.file_size,
+            chunk_size=payload.chunk_size,
+            file_hash=payload.file_hash,
+        )
+        uploaded = store.list_uploaded_chunks(organization_id, session.upload_id)
+        return ResumableInitResponse(
+            upload_id=session.upload_id,
+            chunk_size=session.chunk_size,
+            total_chunks=session.total_chunks,
+            uploaded_chunks=uploaded,
+        )
+
+    async def resumable_status(
+        self, organization_id: int, kb_id: int, upload_id: str
+    ) -> ResumableStatusResponse:
+        store = ResumableUploadStore()
+        session = store.get(organization_id, upload_id)
+        if session.kb_id != kb_id:
+            raise NotFoundError("上传会话不存在或已过期")
+        uploaded = store.list_uploaded_chunks(organization_id, upload_id)
+        return ResumableStatusResponse(
+            upload_id=session.upload_id,
+            filename=session.filename,
+            file_size=session.file_size,
+            chunk_size=session.chunk_size,
+            total_chunks=session.total_chunks,
+            uploaded_chunks=uploaded,
+            completed_chunks=len(uploaded),
+            done=len(uploaded) == session.total_chunks,
+        )
+
+    async def save_resumable_chunk(
+        self,
+        organization_id: int,
+        kb_id: int,
+        upload_id: str,
+        chunk_index: int,
+        data: bytes,
+    ) -> ResumableChunkResponse:
+        store = ResumableUploadStore()
+        session = store.get(organization_id, upload_id)
+        if session.kb_id != kb_id:
+            raise NotFoundError("上传会话不存在或已过期")
+        uploaded = store.save_chunk(organization_id, upload_id, chunk_index, data)
+        return ResumableChunkResponse(
+            upload_id=upload_id,
+            chunk_index=chunk_index,
+            uploaded_chunks=uploaded,
+            completed_chunks=len(uploaded),
+            done=len(uploaded) == session.total_chunks,
+        )
+
+    async def complete_resumable_upload(
+        self, organization_id: int, user_id: int, kb_id: int, upload_id: str
+    ) -> DocumentRead:
+        store = ResumableUploadStore()
+        session = store.get(organization_id, upload_id)
+        if session.kb_id != kb_id:
+            raise NotFoundError("上传会话不存在或已过期")
+        if session.user_id != user_id:
+            raise BadRequestError("只能完成自己发起的上传会话")
+        _, data = store.merge(organization_id, upload_id)
+        try:
+            document = await self.upload_document(
+                organization_id, user_id, kb_id, session.filename, data
+            )
+        finally:
+            store.abort(organization_id, upload_id)
+        return document
+
+    async def abort_resumable_upload(
+        self, organization_id: int, kb_id: int, upload_id: str
+    ) -> None:
+        store = ResumableUploadStore()
+        session = store.get(organization_id, upload_id)
+        if session.kb_id != kb_id:
+            raise NotFoundError("上传会话不存在或已过期")
+        store.abort(organization_id, upload_id)
 
     # ---------------------------------------------------------------- 检索
     async def search(
