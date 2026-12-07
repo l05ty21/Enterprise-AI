@@ -26,6 +26,10 @@ export interface KBDocument {
   chunk_count: number
   error_message: string | null
   created_at: string | null
+  /** 相对 uploads 的路径，如 1/abc.pdf */
+  storage_path?: string | null
+  /** 给人看的存放说明 */
+  storage_label?: string | null
 }
 
 export interface SearchHit {
@@ -54,6 +58,8 @@ export interface ResumableInitResult {
   chunk_size: number
   total_chunks: number
   uploaded_chunks: number[]
+  temp_storage_path?: string | null
+  temp_storage_label?: string | null
 }
 
 export interface ResumableStatus {
@@ -65,6 +71,8 @@ export interface ResumableStatus {
   uploaded_chunks: number[]
   completed_chunks: number
   done: boolean
+  temp_storage_path?: string | null
+  temp_storage_label?: string | null
 }
 
 export interface ResumableChunkResult {

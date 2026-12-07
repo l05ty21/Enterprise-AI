@@ -57,7 +57,31 @@ def _to_base_read(
     )
 
 
+def _rel_storage_path(absolute: str | None) -> str | None:
+    """把绝对路径收成相对 UPLOAD_DIR 的展示路径，避免把宿主机盘符暴露给前端。"""
+    if not absolute:
+        return None
+    try:
+        rel = Path(absolute).resolve().relative_to(Path(settings.UPLOAD_DIR).resolve())
+        return rel.as_posix()
+    except Exception:
+        name = Path(absolute).name
+        return name or None
+
+
+def _storage_label(rel_path: str | None) -> str | None:
+    if not rel_path:
+        return None
+    return f"服务器 uploads/{rel_path}"
+
+
+def _temp_storage_paths(organization_id: int, upload_id: str) -> tuple[str, str]:
+    rel = f"resumable/{organization_id}/{upload_id}"
+    return rel, f"服务器暂存 uploads/{rel}/"
+
+
 def _to_document_read(document: Document) -> DocumentRead:
+    rel = _rel_storage_path(document.file_path)
     return DocumentRead(
         id=document.id,
         kb_id=document.kb_id,
@@ -68,6 +92,8 @@ def _to_document_read(document: Document) -> DocumentRead:
         chunk_count=document.chunk_count,
         error_message=document.error_message,
         created_at=document.created_at,
+        storage_path=rel,
+        storage_label=_storage_label(rel),
     )
 
 
@@ -270,11 +296,14 @@ class KnowledgeService:
             file_hash=payload.file_hash,
         )
         uploaded = store.list_uploaded_chunks(organization_id, session.upload_id)
+        temp_path, temp_label = _temp_storage_paths(organization_id, session.upload_id)
         return ResumableInitResponse(
             upload_id=session.upload_id,
             chunk_size=session.chunk_size,
             total_chunks=session.total_chunks,
             uploaded_chunks=uploaded,
+            temp_storage_path=temp_path,
+            temp_storage_label=temp_label,
         )
 
     async def resumable_status(
@@ -285,6 +314,7 @@ class KnowledgeService:
         if session.kb_id != kb_id:
             raise NotFoundError("上传会话不存在或已过期")
         uploaded = store.list_uploaded_chunks(organization_id, upload_id)
+        temp_path, temp_label = _temp_storage_paths(organization_id, upload_id)
         return ResumableStatusResponse(
             upload_id=session.upload_id,
             filename=session.filename,
@@ -294,6 +324,8 @@ class KnowledgeService:
             uploaded_chunks=uploaded,
             completed_chunks=len(uploaded),
             done=len(uploaded) == session.total_chunks,
+            temp_storage_path=temp_path,
+            temp_storage_label=temp_label,
         )
 
     async def save_resumable_chunk(

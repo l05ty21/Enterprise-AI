@@ -42,6 +42,10 @@ class DocumentRead(BaseModel):
     chunk_count: int = 0
     error_message: str | None = None
     created_at: datetime | None = None
+    # 相对 UPLOAD_DIR 的存放路径，例如 "1/a1b2c3.pdf"；上传者可见，不含宿主机绝对路径
+    storage_path: str | None = None
+    # 给人看的说明，例如「服务器 uploads/1/a1b2c3.pdf」
+    storage_label: str | None = None
 
 
 # ---------------------------------------------------------------- 断点续传
@@ -61,6 +65,9 @@ class ResumableInitResponse(BaseModel):
     chunk_size: int
     total_chunks: int
     uploaded_chunks: list[int] = Field(default_factory=list)
+    # 分片暂存目录（相对 UPLOAD_DIR）
+    temp_storage_path: str | None = None
+    temp_storage_label: str | None = None
 
 
 class ResumableStatusResponse(BaseModel):
@@ -72,6 +79,8 @@ class ResumableStatusResponse(BaseModel):
     uploaded_chunks: list[int]
     completed_chunks: int
     done: bool
+    temp_storage_path: str | None = None
+    temp_storage_label: str | None = None
 
 
 class ResumableChunkResponse(BaseModel):

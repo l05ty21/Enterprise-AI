@@ -34,6 +34,16 @@ const loadingBases = ref(false)
 const loadingDocs = ref(false)
 const uploading = ref(false)
 const uploadProgress = ref<ResumableProgress | null>(null)
+/** 失败后仍保留，方便上传者看到断在哪 */
+const lastCheckpoint = ref<ResumableProgress | null>(null)
+const lastUploadFileName = ref('')
+/** 上传成功后告诉上传者文件最终存哪儿 */
+const lastStored = ref<{
+  filename: string
+  kbName: string
+  storageLabel: string
+  documentId: number
+} | null>(null)
 
 const dialogVisible = ref(false)
 const saving = ref(false)
@@ -195,12 +205,24 @@ async function handleUpload(options: UploadRequestOptions): Promise<void> {
     return
   }
   uploading.value = true
+  lastUploadFileName.value = file.name
+  lastCheckpoint.value = null
+  lastStored.value = null
   uploadProgress.value = {
     phase: 'init',
     percent: 0,
     uploadedChunks: 0,
     totalChunks: 1,
+    currentChunk: -1,
+    chunkSize: 1024 * 1024,
+    fileSize: file.size,
+    uploadedBytes: 0,
+    resumeFromChunk: 0,
+    resumed: false,
     message: '准备断点续传…',
+    positionLabel: `准备上传：0 / ${formatSize(file.size)}`,
+    tempStorageLabel: null,
+    finalStorageLabel: null,
   }
   try {
     const data = await uploadKnowledgeDocumentResumable(
@@ -208,17 +230,41 @@ async function handleUpload(options: UploadRequestOptions): Promise<void> {
       file,
       (progress) => {
         uploadProgress.value = progress
+        lastCheckpoint.value = progress
       },
     )
     options.onSuccess(data)
-    ElMessage.success(`「${data.filename}」已入库，共 ${data.chunk_count} 个切片`)
+    lastCheckpoint.value = null
+    const where =
+      data.storage_label ||
+      (data.storage_path ? `服务器 uploads/${data.storage_path}` : '')
+    const kbName = selected.value?.name || '当前知识库'
+    if (where) {
+      lastStored.value = {
+        filename: data.filename,
+        kbName,
+        storageLabel: where,
+        documentId: data.id,
+      }
+      ElMessage.success(`「${data.filename}」已入库。存放位置：${where}`)
+      void ElMessageBox.alert(
+        `文件：${data.filename}\n知识库：${kbName}\n存放位置：${where}\n\n也可在下方文档列表「存放位置」列查看。`,
+        '文件已保存到服务器',
+        { confirmButtonText: '知道了', type: 'success' },
+      )
+    } else {
+      ElMessage.success(`「${data.filename}」已入库，共 ${data.chunk_count} 个切片`)
+    }
     await loadDocuments()
     await loadBases()
   } catch (error) {
     // element-plus 的 onError 期望 UploadAjaxError，这里只关心「让上传组件进入失败态」
     ;(options.onError as (err: unknown) => void)(error)
+    const tip = lastCheckpoint.value?.positionLabel
     ElMessage.error(
-      `${resolveErrorMessage(error, '上传失败')}（可再次选择同一文件续传）`,
+      tip
+        ? `${resolveErrorMessage(error, '上传失败')}。${tip}。请恢复网络后再次选择同一文件续传`
+        : `${resolveErrorMessage(error, '上传失败')}（可再次选择同一文件续传）`,
     )
   } finally {
     uploading.value = false
@@ -331,7 +377,7 @@ onMounted(loadBases)
             }}
           </div>
           <div class="upload-hint">
-            支持 txt / md / csv / pdf / docx，单文件不超过 20 MB；中断后选同一文件可续传
+            支持 txt / md / csv / pdf / docx，单文件不超过 20 MB；中断后选同一文件可续传，页面会显示断点位置
           </div>
         </el-upload>
         <div v-if="uploading && uploadProgress" class="upload-progress">
@@ -340,22 +386,96 @@ onMounted(loadBases)
             :stroke-width="10"
             :status="uploadProgress.phase === 'done' ? 'success' : undefined"
           />
-          <div class="upload-progress-meta">
-            {{ uploadProgress.uploadedChunks }}/{{ uploadProgress.totalChunks }} 分片 ·
-            {{ uploadProgress.message }}
+          <div class="upload-position">
+            <div class="upload-position-title">上传进度位置</div>
+            <div class="upload-position-main">{{ uploadProgress.positionLabel }}</div>
+            <div v-if="uploadProgress.tempStorageLabel" class="upload-storage">
+              <span class="upload-storage-label">暂存目录</span>
+              <code>{{ uploadProgress.tempStorageLabel }}</code>
+            </div>
+            <div v-if="uploadProgress.finalStorageLabel" class="upload-storage">
+              <span class="upload-storage-label">最终存放</span>
+              <code>{{ uploadProgress.finalStorageLabel }}</code>
+            </div>
+            <div class="upload-progress-meta">
+              文件「{{ lastUploadFileName }}」·
+              {{ uploadProgress.uploadedChunks }}/{{ uploadProgress.totalChunks }} 分片 ·
+              {{ uploadProgress.message }}
+            </div>
           </div>
+        </div>
+        <div
+          v-else-if="lastCheckpoint && lastCheckpoint.phase !== 'done'"
+          class="upload-progress upload-checkpoint"
+        >
+          <div class="upload-position">
+            <div class="upload-position-title">上次断点位置</div>
+            <div class="upload-position-main">{{ lastCheckpoint.positionLabel }}</div>
+            <div v-if="lastCheckpoint.tempStorageLabel" class="upload-storage">
+              <span class="upload-storage-label">暂存目录</span>
+              <code>{{ lastCheckpoint.tempStorageLabel }}</code>
+            </div>
+            <div class="upload-progress-meta">
+              文件「{{ lastUploadFileName }}」· 已确认
+              {{ lastCheckpoint.uploadedChunks }}/{{ lastCheckpoint.totalChunks }} 分片 ·
+              再次选择同一文件即可从该位置续传
+            </div>
+          </div>
+        </div>
+        <div v-else-if="lastStored" class="upload-stored">
+          <div class="upload-stored-title">文件已存到服务器</div>
+          <div class="upload-stored-row">
+            <span class="upload-storage-label">文件</span>
+            <span>{{ lastStored.filename }}</span>
+          </div>
+          <div class="upload-stored-row">
+            <span class="upload-storage-label">知识库</span>
+            <span>{{ lastStored.kbName }}</span>
+          </div>
+          <div class="upload-stored-row">
+            <span class="upload-storage-label">存放位置</span>
+            <code>{{ lastStored.storageLabel }}</code>
+          </div>
+          <div class="upload-progress-meta">下方文档列表「存放位置」列也可长期查看</div>
         </div>
 
         <!-- 文档列表 -->
-        <el-table v-loading="loadingDocs" :data="documents" border stripe class="doc-table">
+        <el-table
+          v-loading="loadingDocs"
+          :data="documents"
+          border
+          stripe
+          class="doc-table"
+          :row-class-name="
+            ({ row }) =>
+              lastStored && row.id === lastStored.documentId ? 'doc-row-just-uploaded' : ''
+          "
+        >
           <el-table-column label="文件名" min-width="220">
             <template #default="{ row }">
               <el-icon class="doc-icon"><DocumentIcon /></el-icon>
               <span>{{ row.filename }}</span>
+              <el-tag
+                v-if="lastStored && row.id === lastStored.documentId"
+                size="small"
+                type="success"
+                effect="plain"
+                class="just-uploaded-tag"
+              >
+                刚上传
+              </el-tag>
             </template>
           </el-table-column>
           <el-table-column label="大小" width="100">
             <template #default="{ row }">{{ formatSize(row.file_size) }}</template>
+          </el-table-column>
+          <el-table-column label="存放位置" min-width="240" show-overflow-tooltip>
+            <template #default="{ row }">
+              <code v-if="row.storage_label || row.storage_path" class="storage-path">
+                {{ row.storage_label || `服务器 uploads/${row.storage_path}` }}
+              </code>
+              <span v-else class="storage-empty">-</span>
+            </template>
           </el-table-column>
           <el-table-column label="切片" width="80">
             <template #default="{ row }">{{ row.chunk_count }}</template>
@@ -544,14 +664,113 @@ onMounted(loadBases)
   margin: -8px 0 16px;
 }
 
+.upload-checkpoint {
+  padding: 10px 12px;
+  background: #fdf6ec;
+  border: 1px solid #f5dab1;
+  border-radius: 6px;
+}
+
+.upload-position {
+  margin-top: 8px;
+}
+
+.upload-position-title {
+  font-size: 12px;
+  color: #909399;
+}
+
+.upload-position-main {
+  margin-top: 4px;
+  font-size: 14px;
+  font-weight: 600;
+  color: #303133;
+  line-height: 1.5;
+  word-break: break-all;
+}
+
 .upload-progress-meta {
   margin-top: 6px;
   font-size: 12px;
   color: #909399;
 }
 
+.upload-storage {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 12px;
+  color: #606266;
+}
+
+.upload-storage-label {
+  flex-shrink: 0;
+  color: #909399;
+}
+
+.upload-storage code,
+.storage-path {
+  padding: 1px 6px;
+  font-family: Consolas, 'Courier New', monospace;
+  font-size: 12px;
+  color: #303133;
+  word-break: break-all;
+  background: #f4f4f5;
+  border-radius: 4px;
+}
+
+.storage-empty {
+  color: #c0c4cc;
+}
+
+.upload-stored {
+  margin: -8px 0 16px;
+  padding: 12px 14px;
+  background: #f0f9eb;
+  border: 1px solid #c2e7b0;
+  border-radius: 6px;
+}
+
+.upload-stored-title {
+  margin-bottom: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  color: #67c23a;
+}
+
+.upload-stored-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 13px;
+  color: #303133;
+  line-height: 1.5;
+}
+
+.upload-stored-row .upload-storage-label {
+  width: 64px;
+}
+
+.upload-stored-row code {
+  padding: 1px 6px;
+  font-family: Consolas, 'Courier New', monospace;
+  font-size: 12px;
+  word-break: break-all;
+  background: #fff;
+  border-radius: 4px;
+}
+
 .doc-table {
   margin-bottom: 16px;
+}
+
+.just-uploaded-tag {
+  margin-left: 8px;
+}
+
+:deep(.doc-row-just-uploaded) {
+  background: #f0f9eb !important;
 }
 
 .doc-icon {
