@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import {
@@ -13,9 +13,11 @@ import {
 
 import { approvalsApi } from '@/api/approvals'
 import { resolveErrorMessage } from '@/api/client'
+import { iotApi } from '@/api/iot'
 import { ticketsApi } from '@/api/tickets'
 import { useAuthStore } from '@/stores/auth'
 import type { Approval } from '@/types/approval'
+import type { SensorReading } from '@/types/iot'
 import type { Ticket } from '@/types/ticket'
 
 const auth = useAuthStore()
@@ -25,6 +27,7 @@ const loading = reactive({
   tickets: false,
   approvals: false,
   mineOpen: false,
+  sensor: false,
 })
 
 const todoTickets = ref<Ticket[]>([])
@@ -32,6 +35,8 @@ const todoApprovals = ref<Approval[]>([])
 const mineOpenTotal = ref(0)
 const ticketTodoTotal = ref(0)
 const approvalTodoTotal = ref(0)
+const sensorReading = ref<SensorReading | null>(null)
+let sensorTimer: ReturnType<typeof setInterval> | null = null
 
 const PRIORITY_TEXT: Record<string, string> = {
   low: '低',
@@ -114,6 +119,27 @@ async function loadMineOpen(): Promise<void> {
   }
 }
 
+async function loadSensor(silent = false): Promise<void> {
+  if (!silent) loading.sensor = true
+  try {
+    const { data } = await iotApi.latest()
+    sensorReading.value = data
+  } catch {
+    if (!silent) {
+      // 拦截器已提示；轮询时保持上一帧
+    }
+  } finally {
+    loading.sensor = false
+  }
+}
+
+function formatSensorTime(value: string | undefined): string {
+  if (!value) return '—'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value
+  return date.toLocaleString()
+}
+
 function goTickets(assigneeMe = false): void {
   void router.push({ path: '/tickets', query: assigneeMe ? { assignee_me: '1' } : {} })
 }
@@ -123,7 +149,22 @@ function goApprovals(todo = false): void {
 }
 
 onMounted(() => {
-  void Promise.all([loadTodoTickets(), loadTodoApprovals(), loadMineOpen()])
+  void Promise.all([
+    loadTodoTickets(),
+    loadTodoApprovals(),
+    loadMineOpen(),
+    loadSensor(),
+  ])
+  sensorTimer = setInterval(() => {
+    void loadSensor(true)
+  }, 5000)
+})
+
+onUnmounted(() => {
+  if (sensorTimer) {
+    clearInterval(sensorTimer)
+    sensorTimer = null
+  }
 })
 </script>
 
@@ -146,7 +187,44 @@ onMounted(() => {
     </el-card>
 
     <el-row :gutter="16" class="stat-row">
-      <el-col :xs="24" :sm="8">
+      <el-col :xs="24" :sm="12" :md="6">
+        <el-card shadow="hover" class="stat-card sensor-card" v-loading="loading.sensor">
+          <div class="stat-label">现场温度</div>
+          <div
+            class="stat-value"
+            :class="{ 'temp-hot': sensorReading?.over_threshold }"
+          >
+            {{
+              sensorReading
+                ? `${sensorReading.temperature.toFixed(1)}°C`
+                : '—'
+            }}
+          </div>
+          <div class="stat-hint">
+            湿度
+            {{
+              sensorReading ? `${sensorReading.humidity.toFixed(0)}%` : '—'
+            }}
+            · 阈值 {{ sensorReading?.threshold_celsius ?? 33 }}°C
+          </div>
+          <div class="sensor-meta">
+            <el-tag
+              v-if="sensorReading?.over_threshold"
+              type="danger"
+              size="small"
+              effect="dark"
+            >
+              超温
+            </el-tag>
+            <el-tag v-else-if="sensorReading" type="success" size="small">
+              正常
+            </el-tag>
+            <el-tag v-else type="info" size="small">等待上报</el-tag>
+            <span class="muted">{{ formatSensorTime(sensorReading?.created_at) }}</span>
+          </div>
+        </el-card>
+      </el-col>
+      <el-col :xs="24" :sm="12" :md="6">
         <el-card
           shadow="hover"
           class="stat-card clickable"
@@ -158,7 +236,7 @@ onMounted(() => {
           <div class="stat-hint">指派给我且未关闭</div>
         </el-card>
       </el-col>
-      <el-col :xs="24" :sm="8">
+      <el-col :xs="24" :sm="12" :md="6">
         <el-card
           shadow="hover"
           class="stat-card clickable"
@@ -170,7 +248,7 @@ onMounted(() => {
           <div class="stat-hint">当前节点轮到你</div>
         </el-card>
       </el-col>
-      <el-col :xs="24" :sm="8">
+      <el-col :xs="24" :sm="12" :md="6">
         <el-card
           shadow="hover"
           class="stat-card clickable"
@@ -373,6 +451,23 @@ onMounted(() => {
 
 .stat-hint {
   color: #c0c4cc;
+  font-size: 12px;
+}
+
+.temp-hot {
+  color: #c45656;
+}
+
+.sensor-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  flex-wrap: wrap;
+}
+
+.sensor-card .muted {
+  color: #909399;
   font-size: 12px;
 }
 

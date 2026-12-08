@@ -9,6 +9,7 @@ from app.api.v1.endpoints import (
     auth,
     departments,
     health,
+    iot,
     knowledge,
     notifications,
     permissions,
@@ -30,3 +31,4 @@ api_router.include_router(tickets.router)
 api_router.include_router(approvals.router)
 api_router.include_router(attachments.router)
 api_router.include_router(notifications.router)
+api_router.include_router(iot.router)

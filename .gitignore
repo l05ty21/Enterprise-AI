@@ -17,6 +17,7 @@ coverage.xml
 !.env.example
 *.pem
 *.key
+hardware/**/secrets.h
 
 # ---- Node ----
 node_modules/

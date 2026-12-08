@@ -86,6 +86,19 @@ class Settings(BaseSettings):
     # 上传文件落盘目录（容器内需挂载 volume，否则重建即丢）
     UPLOAD_DIR: str = "data/uploads"
 
+    # ---------- IoT / MQTT（ESP32 + DHT11） ----------
+    MQTT_ENABLED: bool = True
+    MQTT_HOST: str = "127.0.0.1"
+    MQTT_PORT: int = 1883
+    MQTT_TOPIC: str = "enterprise/sensors/dht11"
+    MQTT_USERNAME: str | None = None
+    MQTT_PASSWORD: str | None = None
+    MQTT_RECONNECT_SECONDS: int = 5
+    # 超过该摄氏度自动创建高优先级工单（同设备未关闭告警不重复建）
+    IOT_TEMP_THRESHOLD_CELSIUS: float = 33.0
+    # HTTP 调试上报用的设备令牌（Header: X-IoT-Token）
+    IOT_DEVICE_TOKEN: str = "iot-dev-token"
+
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod
     def _split_origins(cls, value: object) -> object:

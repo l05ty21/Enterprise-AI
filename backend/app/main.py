@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 
@@ -31,7 +32,31 @@ async def lifespan(app: FastAPI):
             await conn.run_sync(Base.metadata.create_all)
         logger.warning("AUTO_CREATE_TABLES 已开启：已按模型创建缺失的表")
 
+    mqtt_stop: asyncio.Event | None = None
+    mqtt_task: asyncio.Task | None = None
+    if settings.MQTT_ENABLED:
+        from app.iot.mqtt_listener import run_mqtt_listener
+
+        mqtt_stop = asyncio.Event()
+        mqtt_task = asyncio.create_task(
+            run_mqtt_listener(mqtt_stop), name="mqtt-listener"
+        )
+        logger.info(
+            "MQTT 监听已启动 threshold=%.1f°C topic=%s",
+            settings.IOT_TEMP_THRESHOLD_CELSIUS,
+            settings.MQTT_TOPIC,
+        )
+
     yield
+
+    if mqtt_stop is not None:
+        mqtt_stop.set()
+    if mqtt_task is not None:
+        mqtt_task.cancel()
+        try:
+            await mqtt_task
+        except asyncio.CancelledError:
+            pass
 
     await dispose_engine()
     logger.info("application stopped")

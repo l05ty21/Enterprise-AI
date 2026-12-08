@@ -1,10 +1,29 @@
 name: enterprise-ai-infra
 
-# 本地开发只需启动基础设施：MySQL / Redis / MinIO / Milvus
+# 本地开发只需启动基础设施：MySQL / Redis / MinIO / Milvus / EMQX
 # 用法：cd deploy && docker compose -f docker-compose.infra.yml up -d
 # 后端和前端仍然在宿主机跑，便于热更新调试。
+# 仅起 MQTT：docker compose -f docker-compose.infra.yml up -d emqx
 
 services:
+  emqx:
+    image: emqx/emqx:5.8.3
+    container_name: ea-emqx
+    restart: unless-stopped
+    environment:
+      EMQX_NAME: ea
+      EMQX_HOST: 127.0.0.1
+      TZ: Asia/Shanghai
+    ports:
+      - "1883:1883"
+      - "18083:18083"
+    volumes:
+      - emqx-data:/opt/emqx/data
+    healthcheck:
+      test: ["CMD", "emqx", "ctl", "status"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
   mysql:
     image: mysql:8.0
     container_name: ea-mysql
@@ -116,3 +135,4 @@ volumes:
   minio-data:
   etcd-data:
   milvus-data:
+  emqx-data:
