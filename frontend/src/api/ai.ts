@@ -4,13 +4,15 @@ import type {
   ChatPayload,
   ChatResponse,
   Citation,
+  ConversationDetail,
+  ConversationSummary,
   ModelConfig,
   ModelConfigPayload,
   ProviderOption,
   StreamHandlers,
   UsageSummary,
 } from '@/types/ai'
-import type { MessageResponse } from '@/types/api'
+import type { MessageResponse, PageResult } from '@/types/api'
 import { getAccessToken } from '@/utils/token'
 
 const baseURL = import.meta.env.VITE_API_BASE_URL || '/api/v1'
@@ -40,6 +42,29 @@ export const aiApi = {
   usage(days = 7) {
     return apiClient.get<UsageSummary>('/ai/usage', { params: { days } })
   },
+
+  listConversations(params?: { page?: number; page_size?: number }) {
+    return apiClient.get<PageResult<ConversationSummary>>('/ai/conversations', { params })
+  },
+
+  createConversation(title?: string) {
+    return apiClient.post<ConversationSummary>('/ai/conversations', {
+      title: title ?? null,
+    })
+  },
+
+  getConversation(id: number) {
+    return apiClient.get<ConversationDetail>(`/ai/conversations/${id}`)
+  },
+
+  renameConversation(id: number, title: string) {
+    return apiClient.put<ConversationSummary>(`/ai/conversations/${id}`, { title })
+  },
+
+  deleteConversation(id: number) {
+    return apiClient.delete<MessageResponse>(`/ai/conversations/${id}`)
+  },
+
   /** 非流式对话，一次性返回完整结果 */
   chat(payload: ChatPayload) {
     return apiClient.post<ChatResponse>('/ai/chat', payload, { timeout: 120000 })
@@ -103,10 +128,15 @@ export const aiApi = {
             delta?: string
             error?: string
             citations?: Citation[]
+            conversation_id?: number
           }
           if (data.error) {
             handlers.onError?.(data.error)
             return
+          }
+          if (data.conversation_id) {
+            handlers.onConversationId?.(data.conversation_id)
+            continue
           }
           if (data.citations) {
             handlers.onCitations?.(data.citations)

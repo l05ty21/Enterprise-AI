@@ -1,7 +1,7 @@
 """【AI 网关 · 路由】/api/v1/ai
 
 - 模型配置（含 API Key）→ 需要 system:config
-- 对话 / 流式对话       → 需要 ai:chat
+- 对话 / 流式对话 / 会话历史 → 需要 ai:chat
 
 对话若带 knowledge_base_ids，会走 AIService._with_rag（知识库 RAG）。
 """
@@ -23,10 +23,15 @@ from app.schemas.ai import (
     AIUsageSummary,
     ChatRequest,
     ChatResponse,
+    ConversationCreate,
+    ConversationDetail,
+    ConversationSummary,
+    ConversationUpdate,
     ProviderOption,
 )
-from app.schemas.common import MessageResponse
+from app.schemas.common import MessageResponse, Page, PageParams, page_params
 from app.services.ai import AIService
+from app.services.conversation import ConversationService
 
 router = APIRouter(prefix="/ai", tags=["AI 模型网关"])
 
@@ -94,6 +99,80 @@ def _ensure_rag_permission(current: CurrentUser, payload: ChatRequest) -> None:
         raise PermissionDenied("缺少权限: knowledge:read")
 
 
+@router.get(
+    "/conversations",
+    response_model=Page[ConversationSummary],
+    summary="会话历史列表",
+)
+async def list_conversations(
+    current: ChatAI,
+    db: DBDep,
+    page: Annotated[PageParams, Depends(page_params)],
+) -> Page[ConversationSummary]:
+    return await ConversationService(db).list(
+        current.organization_id, current.id, page
+    )
+
+
+@router.post(
+    "/conversations",
+    response_model=ConversationSummary,
+    status_code=status.HTTP_201_CREATED,
+    summary="新建会话",
+)
+async def create_conversation(
+    current: ChatAI,
+    db: DBDep,
+    payload: ConversationCreate | None = None,
+) -> ConversationSummary:
+    return await ConversationService(db).create(
+        current.organization_id, current.id, payload or ConversationCreate()
+    )
+
+
+@router.get(
+    "/conversations/{conversation_id}",
+    response_model=ConversationDetail,
+    summary="会话详情（含消息）",
+)
+async def get_conversation(
+    conversation_id: int, current: ChatAI, db: DBDep
+) -> ConversationDetail:
+    return await ConversationService(db).get_detail(
+        current.organization_id, current.id, conversation_id
+    )
+
+
+@router.put(
+    "/conversations/{conversation_id}",
+    response_model=ConversationSummary,
+    summary="重命名会话",
+)
+async def update_conversation(
+    conversation_id: int,
+    payload: ConversationUpdate,
+    current: ChatAI,
+    db: DBDep,
+) -> ConversationSummary:
+    return await ConversationService(db).update(
+        current.organization_id, current.id, conversation_id, payload
+    )
+
+
+@router.delete(
+    "/conversations/{conversation_id}",
+    response_model=MessageResponse,
+    summary="删除会话",
+)
+async def delete_conversation(
+    conversation_id: int, current: ChatAI, db: DBDep
+) -> MessageResponse:
+    await ConversationService(db).delete(
+        current.organization_id, current.id, conversation_id
+    )
+    return MessageResponse(message="会话已删除")
+
+
 @router.post("/chat", response_model=ChatResponse, summary="对话（非流式）")
 async def chat(
     payload: ChatRequest, current: ChatAI, db: DBDep
@@ -106,13 +185,18 @@ async def chat(
 async def chat_stream(payload: ChatRequest, current: ChatAI, db: DBDep):
     _ensure_rag_permission(current, payload)
     service = AIService(db)
-    # 检索在流开始前完成，先把引用推给前端，再逐字输出
-    token_stream, citations = await service.stream_chat(
+    # 检索在流开始前完成；先推 conversation_id / 引用，再逐字输出
+    token_stream, citations, conversation_id = await service.stream_chat(
         current.organization_id, current.id, payload
     )
 
     async def event_source():
         try:
+            yield (
+                "data: "
+                + json.dumps({"conversation_id": conversation_id}, ensure_ascii=False)
+                + "\n\n"
+            )
             if citations:
                 payload_json = json.dumps(
                     {"citations": [item.model_dump() for item in citations]},

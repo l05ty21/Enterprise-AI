@@ -1,18 +1,21 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   ChatDotRound,
   Delete,
+  EditPen,
   Files,
+  Plus,
   Promotion,
   VideoPause,
 } from '@element-plus/icons-vue'
 
 import { aiApi } from '@/api/ai'
+import { resolveErrorMessage } from '@/api/client'
 import { knowledgeApi } from '@/api/knowledge'
 import { useAuthStore } from '@/stores/auth'
-import type { ChatPayload, Citation } from '@/types/ai'
+import type { ChatPayload, Citation, ConversationSummary } from '@/types/ai'
 import type { KnowledgeBase } from '@/types/knowledge'
 
 interface Bubble {
@@ -33,7 +36,11 @@ const listEl = ref<HTMLElement | null>(null)
 let controller: AbortController | null = null
 let startedAt = 0
 
-// 知识库检索：开启后默认全企业知识库，也可以指定某几个
+const conversations = ref<ConversationSummary[]>([])
+const activeConversationId = ref<number | null>(null)
+const historyLoading = ref(false)
+const switching = ref(false)
+
 const canUseKnowledge = computed(() => auth.has('knowledge:read'))
 const kbEnabled = ref(false)
 const kbList = ref<KnowledgeBase[]>([])
@@ -59,6 +66,42 @@ function scrollToBottom(): void {
 
 watch(bubbles, scrollToBottom, { deep: true })
 
+function relativeTime(value: string | null): string {
+  if (!value) return ''
+  const ts = new Date(value).getTime()
+  if (Number.isNaN(ts)) return ''
+  const diff = Math.max(0, Date.now() - ts)
+  const minute = 60_000
+  const hour = 60 * minute
+  const day = 24 * hour
+  if (diff < minute) return '刚刚'
+  if (diff < hour) return `${Math.floor(diff / minute)}m`
+  if (diff < day) return `${Math.floor(diff / hour)}h`
+  if (diff < 30 * day) return `${Math.floor(diff / day)}d`
+  return new Date(ts).toLocaleDateString()
+}
+
+async function loadConversations(): Promise<void> {
+  if (!canChat.value) return
+  historyLoading.value = true
+  try {
+    const { data } = await aiApi.listConversations({ page: 1, page_size: 50 })
+    conversations.value = data.items
+  } catch (error) {
+    ElMessage.error(resolveErrorMessage(error, '加载历史会话失败'))
+  } finally {
+    historyLoading.value = false
+  }
+}
+
+function buildContextMessages(): ChatPayload['messages'] {
+  // 上下文记忆：把本会话已完成的 user/assistant 轮次一并传给模型
+  return bubbles.value
+    .filter((item) => item.content && !item.error)
+    .filter((item) => item.role === 'user' || item.role === 'assistant')
+    .map((item) => ({ role: item.role, content: item.content }))
+}
+
 async function send(text?: string): Promise<void> {
   const content = (text ?? draft.value).trim()
   if (!content || sending.value) return
@@ -75,9 +118,8 @@ async function send(text?: string): Promise<void> {
   const target = bubbles.value[bubbles.value.length - 1]
 
   const payload: ChatPayload = {
-    messages: bubbles.value
-      .filter((item) => item.role === 'user' && item.content)
-      .map((item) => ({ role: 'user' as const, content: item.content })),
+    conversation_id: activeConversationId.value,
+    messages: buildContextMessages(),
     system_prompt: '你是智企协同平台的企业助手，回答简洁、专业，使用简体中文。',
     knowledge_base_ids: kbEnabled.value ? [...selectedKbs.value] : null,
   }
@@ -89,6 +131,9 @@ async function send(text?: string): Promise<void> {
     await aiApi.streamChat(
       payload,
       {
+        onConversationId(id) {
+          activeConversationId.value = id
+        },
         onDelta(delta) {
           target.content += delta
         },
@@ -103,6 +148,7 @@ async function send(text?: string): Promise<void> {
       },
       controller.signal,
     )
+    await loadConversations()
   } catch (error) {
     if ((error as Error).name === 'AbortError') {
       target.content += target.content ? '\n\n（已停止）' : '（已停止）'
@@ -122,10 +168,83 @@ function stop(): void {
   controller?.abort()
 }
 
-function clearAll(): void {
+function startNewChat(): void {
   if (sending.value) stop()
+  activeConversationId.value = null
   bubbles.value = []
   elapsedMs.value = 0
+}
+
+async function openConversation(id: number): Promise<void> {
+  if (switching.value || id === activeConversationId.value) return
+  if (sending.value) {
+    ElMessage.warning('请先等待当前回复结束或点击停止')
+    return
+  }
+  switching.value = true
+  try {
+    const { data } = await aiApi.getConversation(id)
+    activeConversationId.value = data.id
+    bubbles.value = data.messages
+      .filter((item) => item.role === 'user' || item.role === 'assistant')
+      .map((item) => {
+        const citations = Array.isArray(item.references_json)
+          ? (item.references_json as Citation[])
+          : undefined
+        return {
+          role: item.role as 'user' | 'assistant',
+          content: item.content || '',
+          citations,
+        }
+      })
+    elapsedMs.value = 0
+    const lastAssistant = [...data.messages].reverse().find((item) => item.role === 'assistant')
+    if (lastAssistant?.model_name) modelName.value = lastAssistant.model_name
+  } catch (error) {
+    ElMessage.error(resolveErrorMessage(error, '打开会话失败'))
+  } finally {
+    switching.value = false
+  }
+}
+
+async function renameConversation(item: ConversationSummary, event: Event): Promise<void> {
+  event.stopPropagation()
+  try {
+    const { value } = await ElMessageBox.prompt('修改会话标题', '重命名', {
+      inputValue: item.title || '',
+      confirmButtonText: '保存',
+      cancelButtonText: '取消',
+      inputPattern: /\S+/,
+      inputErrorMessage: '标题不能为空',
+    })
+    const title = value.trim()
+    await aiApi.renameConversation(item.id, title)
+    item.title = title
+    ElMessage.success('已重命名')
+  } catch (error) {
+    if (error === 'cancel' || error === 'close') return
+    ElMessage.error(resolveErrorMessage(error, '重命名失败'))
+  }
+}
+
+async function removeConversation(item: ConversationSummary, event: Event): Promise<void> {
+  event.stopPropagation()
+  try {
+    await ElMessageBox.confirm(`确定删除「${item.title || '未命名会话'}」吗？`, '删除会话', {
+      type: 'warning',
+      confirmButtonText: '删除',
+      cancelButtonText: '取消',
+    })
+    await aiApi.deleteConversation(item.id)
+    conversations.value = conversations.value.filter((row) => row.id !== item.id)
+    if (activeConversationId.value === item.id) {
+      startNewChat()
+    }
+    ElMessage.success('已删除')
+  } catch (error) {
+    if (error === 'cancel' || error === 'close') return
+    ElMessage.error(resolveErrorMessage(error, '删除失败'))
+  }
 }
 
 function onKeydown(event: KeyboardEvent): void {
@@ -138,6 +257,7 @@ function onKeydown(event: KeyboardEvent): void {
 onBeforeUnmount(() => controller?.abort())
 
 onMounted(async () => {
+  await loadConversations()
   if (!canUseKnowledge.value) return
   try {
     const { data } = await knowledgeApi.listBases()
@@ -150,6 +270,49 @@ onMounted(async () => {
 
 <template>
   <div class="chat-page">
+    <aside class="history-panel">
+      <div class="history-header">
+        <span class="history-title">历史记录</span>
+        <el-button type="primary" :icon="Plus" size="small" @click="startNewChat">新对话</el-button>
+      </div>
+      <div v-loading="historyLoading || switching" class="history-list">
+        <el-empty
+          v-if="!conversations.length && !historyLoading"
+          description="暂无历史会话"
+          :image-size="64"
+        />
+        <button
+          v-for="item in conversations"
+          :key="item.id"
+          type="button"
+          class="history-item"
+          :class="{ active: item.id === activeConversationId }"
+          @click="openConversation(item.id)"
+        >
+          <div class="history-item-main">
+            <span class="history-item-title">{{ item.title || '未命名会话' }}</span>
+            <span class="history-item-time">{{ relativeTime(item.updated_at || item.created_at) }}</span>
+          </div>
+          <div class="history-item-actions">
+            <el-button
+              :icon="EditPen"
+              text
+              size="small"
+              title="重命名"
+              @click="renameConversation(item, $event)"
+            />
+            <el-button
+              :icon="Delete"
+              text
+              size="small"
+              title="删除"
+              @click="removeConversation(item, $event)"
+            />
+          </div>
+        </button>
+      </div>
+    </aside>
+
     <el-card shadow="never" class="chat-card">
       <template #header>
         <div class="chat-header">
@@ -157,6 +320,9 @@ onMounted(async () => {
             <el-icon class="chat-icon"><ChatDotRound /></el-icon>
             <span>AI 助手</span>
             <el-tag size="small" type="success" effect="plain">{{ modelName || 'qwen-plus' }}</el-tag>
+            <el-tag v-if="activeConversationId" size="small" effect="plain" type="info">
+              上下文已记忆
+            </el-tag>
           </div>
           <div class="chat-actions">
             <template v-if="canUseKnowledge">
@@ -187,7 +353,7 @@ onMounted(async () => {
               </el-select>
             </template>
             <span v-if="elapsedMs" class="elapsed">{{ (elapsedMs / 1000).toFixed(1) }}s</span>
-            <el-button :icon="Delete" text :disabled="isEmpty" @click="clearAll">清空</el-button>
+            <el-button :icon="Plus" text @click="startNewChat">新对话</el-button>
           </div>
         </div>
       </template>
@@ -242,7 +408,7 @@ onMounted(async () => {
           resize="none"
           maxlength="2000"
           show-word-limit
-          placeholder="输入问题，Enter 发送，Shift + Enter 换行"
+          placeholder="输入问题，Enter 发送，Shift + Enter 换行；同会话会自动带上上下文"
           :disabled="!canChat"
           @keydown="onKeydown"
         />
@@ -265,12 +431,106 @@ onMounted(async () => {
 
 <style scoped>
 .chat-page {
+  display: flex;
+  gap: 12px;
   height: calc(100vh - 100px);
+  min-height: 520px;
+}
+
+.history-panel {
+  display: flex;
+  flex-direction: column;
+  width: 260px;
+  min-width: 220px;
+  background: #fff;
+  border: 1px solid #ebeef5;
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.history-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 14px;
+  border-bottom: 1px solid #ebeef5;
+}
+
+.history-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: #303133;
+}
+
+.history-list {
+  flex: 1;
+  min-height: 0;
+  padding: 8px;
+  overflow-y: auto;
+}
+
+.history-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  padding: 10px 8px 10px 10px;
+  margin-bottom: 4px;
+  text-align: left;
+  cursor: pointer;
+  background: transparent;
+  border: none;
+  border-radius: 8px;
+  transition: background 0.15s ease;
+}
+
+.history-item:hover {
+  background: #f5f7fa;
+}
+
+.history-item.active {
+  background: #ecf5ff;
+}
+
+.history-item-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.history-item-title {
+  display: block;
+  overflow: hidden;
+  font-size: 13px;
+  line-height: 1.4;
+  color: #303133;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.history-item-time {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  color: #909399;
+}
+
+.history-item-actions {
+  display: flex;
+  flex: none;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.history-item:hover .history-item-actions,
+.history-item.active .history-item-actions {
+  opacity: 1;
 }
 
 .chat-card {
   display: flex;
+  flex: 1;
   flex-direction: column;
+  min-width: 0;
   height: 100%;
 }
 
@@ -286,6 +546,7 @@ onMounted(async () => {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
 }
 
 .chat-title {
@@ -301,7 +562,9 @@ onMounted(async () => {
 
 .chat-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 12px;
 }
 
@@ -429,5 +692,17 @@ onMounted(async () => {
   display: flex;
   justify-content: flex-end;
   margin-top: 8px;
+}
+
+@media (max-width: 900px) {
+  .chat-page {
+    flex-direction: column;
+    height: auto;
+  }
+
+  .history-panel {
+    width: 100%;
+    max-height: 220px;
+  }
 }
 </style>

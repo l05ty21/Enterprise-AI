@@ -20,8 +20,9 @@ from app.ai import gateway
 from app.ai.crypto import encrypt_api_key, mask_api_key
 from app.ai.openai_compat import DEFAULT_BASE_URLS
 from app.core.exceptions import BadRequestError, ConflictError, NotFoundError
-from app.models.chat import AIModelConfig
+from app.models.chat import AIModelConfig, ChatMessage, Conversation
 from app.repositories.ai import AIModelConfigRepository, AIUsageLogRepository
+from app.repositories.conversation import ChatMessageRepository, ConversationRepository
 from app.schemas.ai import (
     AIModelConfigCreate,
     AIModelConfigRead,
@@ -49,6 +50,8 @@ class AIService:
         self.session = session
         self.configs = AIModelConfigRepository(session)
         self.usage_logs = AIUsageLogRepository(session)
+        self.conversations = ConversationRepository(session)
+        self.chat_messages = ChatMessageRepository(session)
 
     # ---------------------------------------------------------------- 工具
     @staticmethod
@@ -165,17 +168,118 @@ class AIService:
         await self.session.commit()
 
     # ---------------------------------------------------------------- 对话
+    TITLE_MAX_LEN = 40
+
     @staticmethod
-    def _build_messages(payload: ChatRequest) -> list[dict[str, Any]]:
+    def _title_from_text(text: str) -> str:
+        cleaned = " ".join(text.strip().split())
+        if not cleaned:
+            return "新对话"
+        if len(cleaned) <= AIService.TITLE_MAX_LEN:
+            return cleaned
+        return cleaned[: AIService.TITLE_MAX_LEN].rstrip() + "…"
+
+    @staticmethod
+    def _last_user_content(payload: ChatRequest) -> str:
+        for item in reversed(payload.messages):
+            if item.role == "user" and item.content.strip():
+                return item.content.strip()
+        raise BadRequestError("至少需要一条用户消息")
+
+    async def _ensure_conversation(
+        self,
+        organization_id: int,
+        user_id: int,
+        payload: ChatRequest,
+        *,
+        user_content: str,
+    ) -> Conversation:
+        if payload.conversation_id is not None:
+            conversation = await self.conversations.get_for_user(
+                organization_id, user_id, payload.conversation_id
+            )
+            if conversation is None:
+                raise NotFoundError("会话不存在")
+            return conversation
+
+        conversation = Conversation(
+            organization_id=organization_id,
+            user_id=user_id,
+            title=self._title_from_text(user_content),
+            conversation_type="chat",
+        )
+        await self.conversations.add(conversation)
+        await self.session.flush()
+        return conversation
+
+    async def _history_messages(self, conversation_id: int) -> list[dict[str, Any]]:
+        """从数据库加载历史，作为上下文记忆。"""
+        rows = await self.chat_messages.list_by_conversation(conversation_id)
+        items: list[dict[str, Any]] = []
+        for row in rows:
+            if row.role not in {"user", "assistant", "system"}:
+                continue
+            if not row.content:
+                continue
+            items.append({"role": row.role, "content": row.content})
+        return items
+
+    def _build_messages(
+        self,
+        payload: ChatRequest,
+        history: list[dict[str, Any]],
+        user_content: str,
+    ) -> list[dict[str, Any]]:
         messages: list[dict[str, Any]] = []
         if payload.system_prompt:
             messages.append({"role": "system", "content": payload.system_prompt})
-        messages.extend(
-            {"role": item.role, "content": item.content} for item in payload.messages
-        )
-        if not messages:
+        if history:
+            messages.extend(history)
+            messages.append({"role": "user", "content": user_content})
+        else:
+            # 新会话：用前端传来的完整多轮（含 assistant），保证首轮也能带上下文
+            for item in payload.messages:
+                if item.role in {"user", "assistant", "system"} and item.content.strip():
+                    messages.append({"role": item.role, "content": item.content})
+        if not any(item["role"] == "user" for item in messages):
             raise BadRequestError("消息不能为空")
         return messages
+
+    async def _persist_user_message(
+        self, conversation: Conversation, content: str
+    ) -> None:
+        await self.chat_messages.add(
+            ChatMessage(
+                conversation_id=conversation.id,
+                role="user",
+                content=content,
+            )
+        )
+        if not conversation.title or conversation.title == "新对话":
+            conversation.title = self._title_from_text(content)
+        await self.conversations.touch(conversation.id)
+
+    async def _persist_assistant_message(
+        self,
+        conversation_id: int,
+        content: str,
+        *,
+        model_name: str | None = None,
+        citations: list[Citation] | None = None,
+    ) -> None:
+        references = None
+        if citations:
+            references = [item.model_dump() for item in citations]
+        await self.chat_messages.add(
+            ChatMessage(
+                conversation_id=conversation_id,
+                role="assistant",
+                content=content,
+                model_name=model_name,
+                references_json=references,
+            )
+        )
+        await self.conversations.touch(conversation_id)
 
     # 检索到资料后塞进 system：要求按资料答，可用 [1][2] 标注，禁止瞎编
     RAG_PROMPT = (
@@ -185,80 +289,122 @@ class AIService:
     )
 
     async def _with_rag(
-        self, organization_id: int, payload: ChatRequest
+        self,
+        organization_id: int,
+        payload: ChatRequest,
+        messages: list[dict[str, Any]],
+        question: str,
     ) -> tuple[list[dict[str, Any]], list[Citation]]:
         # =====【RAG 挂接点】带 knowledge_base_ids 才检索，否则纯聊天=====
-        messages = self._build_messages(payload)  # 先把用户消息转成 OpenAI messages
         if payload.knowledge_base_ids is None:  # 前端没勾选知识库
             return messages, []  # 不检索，无引用
-
-        question = next(  # 从后往前找最后一条用户问题
-            (
-                item.content
-                for item in reversed(payload.messages)
-                if item.role == "user"
-            ),
-            "",  # 找不到则空串
-        )
-        if not question:  # 没有可检索的问题
+        if not question:
             return messages, []
 
         context, citations = await KnowledgeService(self.session).build_context(
-            organization_id,  # 本企业
-            question,  # 用户问题
-            kb_ids=payload.knowledge_base_ids or None,  # 勾选的知识库
+            organization_id,
+            question,
+            kb_ids=payload.knowledge_base_ids or None,
         )
-        if context:  # 有命中资料才注入 system
-            messages.insert(  # 插到最前面作为系统提示
+        if context:
+            messages = list(messages)
+            messages.insert(
                 0, {"role": "system", "content": self.RAG_PROMPT + context}
             )
-        return messages, citations  # 给 chat/stream_chat 用
+        return messages, citations
 
     async def chat(
         self, organization_id: int, user_id: int, payload: ChatRequest
     ) -> ChatResponse:
-        # 非流式：先 RAG → 再 gateway.chat
-        messages, citations = await self._with_rag(organization_id, payload)  # 可选检索
-        started_at = time.perf_counter()  # 计时
-        result = await gateway.chat(  # 统一网关调 LLM
+        user_content = self._last_user_content(payload)
+        conversation = await self._ensure_conversation(
+            organization_id, user_id, payload, user_content=user_content
+        )
+        history = await self._history_messages(conversation.id)
+        base_messages = self._build_messages(payload, history, user_content)
+        messages, citations = await self._with_rag(
+            organization_id, payload, base_messages, user_content
+        )
+
+        await self._persist_user_message(conversation, user_content)
+        started_at = time.perf_counter()
+        result = await gateway.chat(
             self.session,
             organization_id=organization_id,
             user_id=user_id,
-            messages=messages,  # 已可能含知识库 system
-            config_id=payload.model_config_id,  # 可选指定模型
+            messages=messages,
+            config_id=payload.model_config_id,
             temperature=payload.temperature,
             max_tokens=payload.max_tokens,
         )
-        await self.session.commit()  # 提交网关写入的用量日志
+        await self._persist_assistant_message(
+            conversation.id,
+            result.content,
+            model_name=result.model,
+            citations=citations,
+        )
+        await self.session.commit()
         return ChatResponse(
-            content=result.content,  # 模型回答正文
-            model=result.model,  # 实际模型名
+            content=result.content,
+            model=result.model,
+            conversation_id=conversation.id,
             input_tokens=result.input_tokens,
             output_tokens=result.output_tokens,
-            latency_ms=int((time.perf_counter() - started_at) * 1000),  # 端到端耗时
-            citations=citations,  # 前端展示引用来源
+            latency_ms=int((time.perf_counter() - started_at) * 1000),
+            citations=citations,
         )
 
     async def stream_chat(
         self, organization_id: int, user_id: int, payload: ChatRequest
-    ) -> tuple[AsyncIterator[str], list[Citation]]:
-        # 流式：检索在开始前完成，引用可先推前端；正文边生成边推
-        messages, citations = await self._with_rag(organization_id, payload)
+    ) -> tuple[AsyncIterator[str], list[Citation], int]:
+        """返回 (token 流, 引用, conversation_id)。流结束后会落库 assistant 回复。"""
+        user_content = self._last_user_content(payload)
+        conversation = await self._ensure_conversation(
+            organization_id, user_id, payload, user_content=user_content
+        )
+        history = await self._history_messages(conversation.id)
+        base_messages = self._build_messages(payload, history, user_content)
+        messages, citations = await self._with_rag(
+            organization_id, payload, base_messages, user_content
+        )
+
+        await self._persist_user_message(conversation, user_content)
+        await self.session.flush()
+        conversation_id = conversation.id
 
         async def token_stream() -> AsyncIterator[str]:
-            async for text in gateway.stream_chat(  # 网关流式输出
-                self.session,
-                organization_id=organization_id,
-                user_id=user_id,
-                messages=messages,
-                config_id=payload.model_config_id,
-                temperature=payload.temperature,
-                max_tokens=payload.max_tokens,
-            ):
-                yield text  # 逐段给路由 → SSE/流式响应
-            await self.session.commit()  # 流正常结束后提交用量
+            chunks: list[str] = []
+            model_name: str | None = None
+            try:
+                async for text in gateway.stream_chat(
+                    self.session,
+                    organization_id=organization_id,
+                    user_id=user_id,
+                    messages=messages,
+                    config_id=payload.model_config_id,
+                    temperature=payload.temperature,
+                    max_tokens=payload.max_tokens,
+                ):
+                    chunks.append(text)
+                    yield text
+                # gateway 会把用量写进 session；这里补写 assistant 消息
+                content = "".join(chunks).strip()
+                if content:
+                    # 尽量从用量日志拿不到 model 名时用配置默认展示
+                    model_name = model_name or None
+                    await self._persist_assistant_message(
+                        conversation_id,
+                        content,
+                        model_name=model_name,
+                        citations=citations,
+                    )
+                await self.session.commit()
+            except Exception:
+                # 用户消息已写入；失败时仍提交，避免整段回滚丢上下文
+                await self.session.commit()
+                raise
 
-        return token_stream(), citations  # (文本流, 引用列表)
+        return token_stream(), citations, conversation_id
 
     # ---------------------------------------------------------------- 用量
     async def usage_summary(self, organization_id: int, days: int = 7) -> AIUsageSummary:

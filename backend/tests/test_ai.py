@@ -236,7 +236,7 @@ async def test_stream_chat_yields_and_logs(
             seeded.org_id,
             AIModelConfigCreate(model_name="qwen-plus", provider="bailian", is_default=True),
         )
-        stream, citations = await service.stream_chat(
+        stream, citations, conversation_id = await service.stream_chat(
             seeded.org_id,
             seeded.admin_id,
             ChatRequest(messages=[ChatMessageIn(role="user", content="hi")]),
@@ -244,6 +244,7 @@ async def test_stream_chat_yields_and_logs(
         chunks = [chunk async for chunk in stream]
     assert "".join(chunks) == "你好"
     assert citations == []
+    assert conversation_id > 0
 
     async with session_factory() as session:
         logs = list(await session.scalars(select(AIUsageLog)))
@@ -251,6 +252,55 @@ async def test_stream_chat_yields_and_logs(
     assert logs[0].status == "success"
     assert logs[0].input_tokens == 12
     assert logs[0].output_tokens == 34
+
+
+async def test_chat_persists_conversation_and_context(
+    client, admin_headers, employee_headers, fake_provider
+) -> None:
+    await client.post(
+        "/api/v1/ai/models",
+        json={"model_name": "qwen-plus", "provider": "bailian", "is_default": True},
+        headers=admin_headers,
+    )
+
+    first = await client.post(
+        "/api/v1/ai/chat",
+        json={"messages": [{"role": "user", "content": "我叫小明"}]},
+        headers=employee_headers,
+    )
+    assert first.status_code == 200, first.text
+    conversation_id = first.json()["conversation_id"]
+    assert conversation_id
+
+    second = await client.post(
+        "/api/v1/ai/chat",
+        json={
+            "conversation_id": conversation_id,
+            "messages": [{"role": "user", "content": "我叫什么？"}],
+        },
+        headers=employee_headers,
+    )
+    assert second.status_code == 200, second.text
+    assert second.json()["conversation_id"] == conversation_id
+
+    # 第二轮发给模型的消息应包含第一轮的 user/assistant，形成上下文记忆
+    assert len(fake_provider.calls) == 2
+    roles = [item["role"] for item in fake_provider.calls[1]]
+    assert roles.count("user") >= 2
+    assert "assistant" in roles
+
+    detail = await client.get(
+        f"/api/v1/ai/conversations/{conversation_id}",
+        headers=employee_headers,
+    )
+    assert detail.status_code == 200
+    messages = detail.json()["messages"]
+    assert len(messages) == 4
+    assert messages[0]["content"] == "我叫小明"
+
+    listed = await client.get("/api/v1/ai/conversations", headers=employee_headers)
+    assert listed.status_code == 200
+    assert any(item["id"] == conversation_id for item in listed.json()["items"])
 
 
 async def test_providers_endpoint_lists_bailian(client, employee_headers) -> None:

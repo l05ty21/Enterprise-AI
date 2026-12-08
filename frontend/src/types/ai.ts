@@ -11,6 +11,7 @@ export interface ChatMessageItem {
 
 export interface ChatPayload {
   messages: ChatMessageItem[]
+  conversation_id?: number | null
   system_prompt?: string
   temperature?: number
   max_tokens?: number
@@ -21,6 +22,7 @@ export interface ChatPayload {
 export interface ChatResponse {
   content: string
   model: string
+  conversation_id?: number | null
   input_tokens: number
   output_tokens: number
   latency_ms: number
@@ -30,8 +32,30 @@ export interface ChatResponse {
 export interface StreamHandlers {
   onDelta: (text: string) => void
   onCitations?: (citations: Citation[]) => void
+  onConversationId?: (id: number) => void
   onDone?: (meta?: { model?: string }) => void
   onError?: (message: string) => void
+}
+
+export interface ConversationSummary {
+  id: number
+  title: string | null
+  conversation_type: string
+  created_at: string | null
+  updated_at: string | null
+}
+
+export interface StoredChatMessage {
+  id: number
+  role: string
+  content: string | null
+  model_name: string | null
+  references_json?: Citation[] | Record<string, unknown> | null
+  created_at: string | null
+}
+
+export interface ConversationDetail extends ConversationSummary {
+  messages: StoredChatMessage[]
 }
 
 export type ModelType = 'llm' | 'embedding' | 'rerank'

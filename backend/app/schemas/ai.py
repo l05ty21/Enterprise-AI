@@ -72,6 +72,9 @@ class ChatMessageIn(BaseModel):
 
 class ChatRequest(BaseModel):
     messages: list[ChatMessageIn] = Field(min_length=1)
+    conversation_id: int | None = Field(
+        default=None, description="已有会话 ID；不传则自动新建并持久化本轮对话"
+    )
     model_config_id: int | None = Field(
         default=None, description="不传则用企业默认模型"
     )
@@ -87,12 +90,43 @@ class ChatRequest(BaseModel):
 class ChatResponse(BaseModel):
     content: str
     model: str
+    conversation_id: int | None = None
     input_tokens: int = 0
     output_tokens: int = 0
     latency_ms: int = 0
     citations: list[Citation] = Field(
         default_factory=list, description="知识库回答引用的来源片段"
     )
+
+
+# ---------------------------------------------------------------- 会话历史
+class ConversationCreate(BaseModel):
+    title: str | None = Field(default=None, max_length=255)
+
+
+class ConversationUpdate(BaseModel):
+    title: str = Field(min_length=1, max_length=255)
+
+
+class ConversationSummary(BaseModel):
+    id: int
+    title: str | None = None
+    conversation_type: str = "chat"
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
+class StoredChatMessage(BaseModel):
+    id: int
+    role: str
+    content: str | None = None
+    model_name: str | None = None
+    references_json: list | dict | None = None
+    created_at: datetime | None = None
+
+
+class ConversationDetail(ConversationSummary):
+    messages: list[StoredChatMessage] = Field(default_factory=list)
 
 
 # ---------------------------------------------------------------- 用量
