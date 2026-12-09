@@ -62,6 +62,8 @@ const canCreateTicket = computed(() => auth.has('ticket:create'))
 const canCreateApproval = computed(() => auth.has('approval:create'))
 const canAi = computed(() => auth.has('ai:chat'))
 const canKnowledge = computed(() => auth.has('knowledge:read'))
+/** 现场温湿度仅有 iot:read 的账号可见（超管默认具备；员工/部门经理默认无） */
+const canViewSensor = computed(() => auth.has('iot:read'))
 
 async function loadTodoTickets(): Promise<void> {
   if (!canTicket.value) return
@@ -120,6 +122,10 @@ async function loadMineOpen(): Promise<void> {
 }
 
 async function loadSensor(silent = false): Promise<void> {
+  if (!canViewSensor.value) {
+    sensorReading.value = null
+    return
+  }
   if (!silent) loading.sensor = true
   try {
     const { data } = await iotApi.latest()
@@ -155,9 +161,11 @@ onMounted(() => {
     loadMineOpen(),
     loadSensor(),
   ])
-  sensorTimer = setInterval(() => {
-    void loadSensor(true)
-  }, 5000)
+  if (canViewSensor.value) {
+    sensorTimer = setInterval(() => {
+      void loadSensor(true)
+    }, 5000)
+  }
 })
 
 onUnmounted(() => {
@@ -187,8 +195,13 @@ onUnmounted(() => {
     </el-card>
 
     <el-row :gutter="16" class="stat-row">
-      <el-col :xs="24" :sm="12" :md="6">
-        <el-card shadow="hover" class="stat-card sensor-card" v-loading="loading.sensor">
+      <el-col v-if="canViewSensor" :xs="24" :sm="12" :md="6">
+        <el-card
+          shadow="hover"
+          class="stat-card sensor-card clickable"
+          v-loading="loading.sensor"
+          @click="router.push('/iot')"
+        >
           <div class="stat-label">现场温度</div>
           <div
             class="stat-value"
@@ -197,15 +210,18 @@ onUnmounted(() => {
             {{
               sensorReading
                 ? `${sensorReading.temperature.toFixed(1)}°C`
-                : '—'
+                : '0.0°C'
             }}
           </div>
           <div class="stat-hint">
             湿度
             {{
-              sensorReading ? `${sensorReading.humidity.toFixed(0)}%` : '—'
+              sensorReading ? `${sensorReading.humidity.toFixed(0)}%` : '0%'
             }}
-            · 阈值 {{ sensorReading?.threshold_celsius ?? 33 }}°C
+            <template v-if="sensorReading">
+              · 阈值 {{ sensorReading.threshold_celsius }}°C
+            </template>
+            <template v-else> · 点击进入监测</template>
           </div>
           <div class="sensor-meta">
             <el-tag
@@ -219,7 +235,7 @@ onUnmounted(() => {
             <el-tag v-else-if="sensorReading" type="success" size="small">
               正常
             </el-tag>
-            <el-tag v-else type="info" size="small">等待上报</el-tag>
+            <el-tag v-else type="info" size="small">未接入</el-tag>
             <span class="muted">{{ formatSensorTime(sensorReading?.created_at) }}</span>
           </div>
         </el-card>

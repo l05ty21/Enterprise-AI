@@ -26,9 +26,9 @@ export interface KBDocument {
   chunk_count: number
   error_message: string | null
   created_at: string | null
-  /** 相对 uploads 的路径，如 1/abc.pdf */
+  /** 相对 UPLOAD_DIR 的路径，如 1/abc.pdf */
   storage_path?: string | null
-  /** 给人看的存放说明 */
+  /** 本机完整绝对路径 */
   storage_label?: string | null
 }
 

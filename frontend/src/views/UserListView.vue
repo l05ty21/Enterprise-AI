@@ -80,7 +80,18 @@ const rules: FormRules = {
       trigger: 'blur',
     },
   ],
-  email: [{ type: 'email', message: '邮箱格式不正确', trigger: 'blur' }],
+  email: [
+    { required: true, message: '请输入邮箱', trigger: 'blur' },
+    { type: 'email', message: '邮箱格式不正确', trigger: 'blur' },
+  ],
+  phone: [
+    { required: true, message: '请输入手机号', trigger: 'blur' },
+    {
+      pattern: /^1[3-9]\d{9}$/,
+      message: '请输入 11 位有效手机号',
+      trigger: 'blur',
+    },
+  ],
 }
 
 function resetForm(): void {
@@ -182,8 +193,8 @@ async function handleSubmit(): Promise<void> {
     if (editing.value) {
       const payload: UserUpdatePayload = {
         real_name: form.real_name || null,
-        email: form.email || null,
-        phone: form.phone || null,
+        email: form.email.trim(),
+        phone: form.phone.trim(),
         department_id: form.department_id ?? null,
         status: form.status,
         role_ids: form.role_id ? [form.role_id] : [],
@@ -198,8 +209,8 @@ async function handleSubmit(): Promise<void> {
         username: form.username,
         password: form.password,
         real_name: form.real_name || null,
-        email: form.email || null,
-        phone: form.phone || null,
+        email: form.email.trim(),
+        phone: form.phone.trim(),
         department_id: form.department_id ?? null,
         status: form.status,
         role_ids: form.role_id ? [form.role_id] : [],
@@ -381,10 +392,10 @@ onMounted(async () => {
           <el-input v-model="form.real_name" placeholder="真实姓名" />
         </el-form-item>
         <el-form-item label="邮箱" prop="email">
-          <el-input v-model="form.email" placeholder="name@example.com" />
+          <el-input v-model="form.email" placeholder="必填，用于找回密码" />
         </el-form-item>
         <el-form-item label="手机号" prop="phone">
-          <el-input v-model="form.phone" placeholder="可选" />
+          <el-input v-model="form.phone" placeholder="必填，11 位手机号" />
         </el-form-item>
         <el-form-item label="部门">
           <el-tree-select

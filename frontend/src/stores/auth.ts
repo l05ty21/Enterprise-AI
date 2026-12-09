@@ -41,12 +41,13 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   async function logout(): Promise<void> {
+    const refreshToken = getRefreshToken()
+    // 先清本地登录态，避免等后端吊销时界面卡住
+    reset()
     try {
-      await authApi.logout(getRefreshToken())
+      await authApi.logout(refreshToken)
     } catch {
-      // 令牌可能已经过期，退出登录时忽略错误
-    } finally {
-      reset()
+      // 令牌过期或 Redis 超时都忽略；本地已退出
     }
   }
 

@@ -18,6 +18,8 @@ PERMISSION_DEFINITIONS: Final[list[tuple[str, str, str]]] = [
     ("menu:approval", "审批管理", "menu"),
     ("menu:project", "项目管理", "menu"),
     ("menu:system", "系统管理", "menu"),
+    ("menu:iot", "现场监测", "menu"),
+    ("menu:attendance", "人脸打卡", "menu"),
     ("user:read", "查看用户", "api"),
     ("user:create", "创建用户", "button"),
     ("user:update", "编辑用户", "button"),
@@ -46,6 +48,9 @@ PERMISSION_DEFINITIONS: Final[list[tuple[str, str, str]]] = [
     ("system:log:read", "查看审计日志", "api"),
     ("system:config", "系统配置", "api"),
     ("ai:chat", "AI 对话", "api"),
+    ("iot:read", "查看现场温湿度", "api"),
+    ("attendance:checkin", "人脸打卡", "api"),
+    ("attendance:read", "查看打卡记录", "api"),
 ]
 
 ALL_PERMISSION_CODES: Final[list[str]] = [code for code, _, _ in PERMISSION_DEFINITIONS]
@@ -74,6 +79,7 @@ ROLE_PRESETS: Final[dict[str, dict]] = {
             "menu:approval",
             "menu:project",
             "menu:knowledge",
+            "menu:attendance",
             "user:read",
             "department:read",
             "ticket:read",
@@ -86,6 +92,8 @@ ROLE_PRESETS: Final[dict[str, dict]] = {
             "project:manage",
             "knowledge:read",
             "ai:chat",
+            "attendance:checkin",
+            "attendance:read",
         ],
     },
     "employee": {
@@ -100,6 +108,7 @@ ROLE_PRESETS: Final[dict[str, dict]] = {
             "menu:approval",
             "menu:project",
             "menu:knowledge",
+            "menu:attendance",
             # 组织管理只读：能看通讯录和部门树，但没有任何 create / update / delete
             "user:read",
             "department:read",
@@ -110,6 +119,8 @@ ROLE_PRESETS: Final[dict[str, dict]] = {
             "project:read",
             "knowledge:read",
             "ai:chat",
+            "attendance:checkin",
+            "attendance:read",
         ],
     },
 }

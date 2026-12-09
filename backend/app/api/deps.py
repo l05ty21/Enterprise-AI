@@ -107,6 +107,20 @@ def require_permissions(*codes: str):
     return _checker  # 返回依赖函数，供 Depends(...) 使用
 
 
+def require_superuser():
+    """平台级操作（如开通企业）仅超级管理员可调用。"""
+
+    async def _checker(
+        current: Annotated[CurrentUser, Depends(get_current_user)],
+    ) -> CurrentUser:
+        if not current.is_superuser:
+            raise PermissionDenied("仅平台超级管理员可操作")
+        return current
+
+    return _checker
+
+
 # 路由里常用的类型别名，少写重复 Depends
 DBDep = Annotated[AsyncSession, Depends(get_db)]  # 只要数据库会话
 CurrentUserDep = Annotated[CurrentUser, Depends(get_current_user)]  # 只要登录用户（不额外要业务权限码）
+SuperuserDep = Annotated[CurrentUser, Depends(require_superuser())]

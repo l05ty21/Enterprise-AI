@@ -20,5 +20,13 @@ class SensorReadingRead(BaseModel):
     created_at: datetime
     over_threshold: bool = False
     threshold_celsius: float
+    online: bool = True
 
     model_config = {"from_attributes": True}
+
+
+class SensorHistoryPoint(BaseModel):
+    temperature: float
+    humidity: float
+    created_at: datetime
+    over_threshold: bool = False

@@ -210,7 +210,22 @@ async def chat_stream(payload: ChatRequest, current: ChatAI, db: DBDep):
             # 响应头已发出，不能再走全局异常处理器，只能以事件形式回传
             yield f"data: {json.dumps({'error': exc.message, 'code': exc.code}, ensure_ascii=False)}\n\n"
         except Exception as exc:  # noqa: BLE001
-            yield f"data: {json.dumps({'error': str(exc)}, ensure_ascii=False)}\n\n"
+            # 不把整段 SQLAlchemy traceback 推到聊天气泡里
+            message = getattr(exc, "message", None) or str(exc)
+            lowered = message.lower()
+            if any(
+                token in lowered
+                for token in (
+                    "foreign key",
+                    "1452",
+                    "rolled back",
+                    "pendingrollback",
+                )
+            ):
+                message = "会话保存失败，请刷新后新建对话重试"
+            elif len(message) > 180:
+                message = message.split("\n")[0][:180]
+            yield f"data: {json.dumps({'error': message}, ensure_ascii=False)}\n\n"
 
     return StreamingResponse(
         event_source(),

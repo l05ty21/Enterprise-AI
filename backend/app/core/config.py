@@ -58,6 +58,7 @@ class Settings(BaseSettings):
     FIRST_SUPERUSER_USERNAME: str = "admin"
     FIRST_SUPERUSER_PASSWORD: str = "Admin@123456"
     FIRST_SUPERUSER_EMAIL: str = "admin@example.com"
+    FIRST_SUPERUSER_PHONE: str = "13800000000"
     FIRST_SUPERUSER_REAL_NAME: str = "系统管理员"
 
     # ---------- AI 模型接入 ----------
@@ -96,8 +97,54 @@ class Settings(BaseSettings):
     MQTT_RECONNECT_SECONDS: int = 5
     # 超过该摄氏度自动创建高优先级工单（同设备未关闭告警不重复建）
     IOT_TEMP_THRESHOLD_CELSIUS: float = 33.0
+    # 最新上报超过该秒数视为设备离线，工作台不再展示旧温湿度
+    IOT_READING_STALE_SECONDS: int = 30
     # HTTP 调试上报用的设备令牌（Header: X-IoT-Token）
     IOT_DEVICE_TOKEN: str = "iot-dev-token"
+
+    # ---------- 计费 / 支付宝沙箱 ----------
+    BILLING_TRIAL_DAYS: int = 14
+    BILLING_TRIAL_SEAT_LIMIT: int = 20
+    # 平台租户编码：订阅到期仍允许超管登录运维
+    BILLING_PLATFORM_ORG_CODE: str = "demo"
+    ALIPAY_ENABLED: bool = False
+    ALIPAY_APP_ID: str = ""
+    ALIPAY_GATEWAY: str = "https://openapi-sandbox.dl.alipaydev.com/gateway.do"
+    ALIPAY_MERCHANT_PRIVATE_KEY: str = ""
+    ALIPAY_PUBLIC_KEY: str = ""
+    ALIPAY_NOTIFY_URL: str = "http://127.0.0.1:8000/api/v1/billing/alipay/notify"
+    # 同步回跳先到后端落库，再跳前端；本地 127.0.0.1 异步通知打不进来
+    ALIPAY_RETURN_URL: str = "http://127.0.0.1:8000/api/v1/billing/alipay/return"
+    ALIPAY_FRONT_RETURN_URL: str = "http://127.0.0.1:5173/billing"
+
+    # ---------- 邮件（找回密码验证码）----------
+    # 推荐阿里云邮件推送：SMTP_HOST=smtpdm.aliyun.com SMTP_PORT=465
+    # SMTP_USER / SMTP_FROM 必须都是控制台「发信地址」；SMTP_PASSWORD 是发信地址上设置的 SMTP 密码
+    SMTP_HOST: str = ""
+    SMTP_PORT: int = 465
+    SMTP_USER: str = ""
+    SMTP_PASSWORD: str = ""
+    SMTP_FROM: str = ""
+    SMTP_FROM_NAME: str = "智企协同"
+    # 465 用隐式 SSL；阿里云备选 80 端口时 SMTP_USE_TLS=true、SMTP_USE_SSL=false
+    SMTP_USE_TLS: bool = False
+    SMTP_USE_SSL: bool = True
+
+    # ---------- 短信（找回密码验证码）----------
+    # auto | ihuyi | aliyun；auto 优先互亿无线
+    SMS_PROVIDER: str = "auto"
+    # 互亿无线：用户中心 → 验证码通知短信 → 产品总览（调试可用默认模板 1）
+    SMS_IHUYI_API_ID: str = ""
+    SMS_IHUYI_API_KEY: str = ""
+    SMS_IHUYI_TEMPLATE_ID: str = "1"
+    # 阿里云 Dysms（需审核通过的签名/模板）
+    SMS_ACCESS_KEY_ID: str = ""
+    SMS_ACCESS_KEY_SECRET: str = ""
+    SMS_SIGN_NAME: str = ""
+    SMS_TEMPLATE_CODE: str = ""
+    SMS_REGION_ID: str = "cn-hangzhou"
+    # 可选：整段模板参数，可用 {code} 占位；留空则默认 {"code":"验证码"}
+    SMS_TEMPLATE_PARAM: str = ""
 
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import datetime
+
 from sqlalchemy import select
 
 from app.models.iot import SensorReading
@@ -31,3 +33,24 @@ class SensorReadingRepository(BaseRepository[SensorReading]):
             .limit(1)
         )
         return await self.session.scalar(stmt)
+
+    async def history_for_org(
+        self,
+        organization_id: int,
+        *,
+        since: datetime,
+        limit: int = 500,
+        device_id: str | None = None,
+    ) -> list[SensorReading]:
+        stmt = (
+            select(SensorReading)
+            .where(
+                SensorReading.organization_id == organization_id,
+                SensorReading.created_at >= since,
+            )
+            .order_by(SensorReading.created_at.asc())
+            .limit(limit)
+        )
+        if device_id:
+            stmt = stmt.where(SensorReading.device_id == device_id)
+        return list(await self.session.scalars(stmt))

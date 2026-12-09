@@ -43,6 +43,30 @@ class UserRepository(BaseRepository[User]):
             stmt = stmt.where(User.id != exclude_id)
         return bool(await self.session.scalar(stmt))
 
+    async def phone_exists(
+        self, organization_id: int, phone: str, exclude_id: int | None = None
+    ) -> bool:
+        stmt = select(func.count()).select_from(User).where(
+            User.organization_id == organization_id, User.phone == phone
+        )
+        if exclude_id:
+            stmt = stmt.where(User.id != exclude_id)
+        return bool(await self.session.scalar(stmt))
+
+    async def get_by_email(self, organization_id: int, email: str) -> User | None:
+        return await self.session.scalar(
+            select(User).where(
+                User.organization_id == organization_id, User.email == email
+            )
+        )
+
+    async def get_by_phone(self, organization_id: int, phone: str) -> User | None:
+        return await self.session.scalar(
+            select(User).where(
+                User.organization_id == organization_id, User.phone == phone
+            )
+        )
+
     async def search(
         self, organization_id: int, query: UserQuery, offset: int, limit: int
     ) -> tuple[list[User], int]:

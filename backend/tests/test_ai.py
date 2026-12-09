@@ -7,11 +7,11 @@
 from __future__ import annotations
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from app.ai.base import AIError, ChatResult
 from app.ai.crypto import decrypt_api_key, encrypt_api_key, mask_api_key
-from app.models.chat import AIModelConfig, AIUsageLog
+from app.models.chat import AIModelConfig, AIUsageLog, ChatMessage, Conversation
 from app.schemas.ai import AIModelConfigCreate, ChatMessageIn, ChatRequest
 from app.services.ai import AIService
 
@@ -248,10 +248,61 @@ async def test_stream_chat_yields_and_logs(
 
     async with session_factory() as session:
         logs = list(await session.scalars(select(AIUsageLog)))
+        conversation = await session.get(Conversation, conversation_id)
+        messages = list(
+            await session.scalars(
+                select(ChatMessage)
+                .where(ChatMessage.conversation_id == conversation_id)
+                .order_by(ChatMessage.id.asc())
+            )
+        )
     assert len(logs) == 1
     assert logs[0].status == "success"
     assert logs[0].input_tokens == 12
     assert logs[0].output_tokens == 34
+    assert conversation is not None
+    assert [item.role for item in messages] == ["user", "assistant"]
+    assert messages[0].content == "hi"
+    assert messages[1].content == "你好"
+
+
+async def test_stream_chat_recovers_missing_conversation_parent(
+    session_factory, seeded, fake_provider
+) -> None:
+    """即使父会话行丢失，保存助手回复时也应补回 conversations 再插入消息。"""
+    async with session_factory() as session:
+        service = AIService(session)
+        await service.create_config(
+            seeded.org_id,
+            AIModelConfigCreate(model_name="qwen-plus", provider="bailian", is_default=True),
+        )
+        stream, _citations, conversation_id = await service.stream_chat(
+            seeded.org_id,
+            seeded.admin_id,
+            ChatRequest(messages=[ChatMessageIn(role="user", content="hi")]),
+        )
+        # 模拟 SSE 期间父行丢失：开流前已 commit，这里删掉后再消费流，
+        # 流结束落库应走 _ensure_conversation_row 恢复逻辑。
+        await session.execute(
+            delete(ChatMessage).where(ChatMessage.conversation_id == conversation_id)
+        )
+        await session.execute(
+            delete(Conversation).where(Conversation.id == conversation_id)
+        )
+        await session.commit()
+        chunks = [chunk async for chunk in stream]
+
+    assert "".join(chunks) == "你好"
+
+    async with session_factory() as session:
+        conversation = await session.get(Conversation, conversation_id)
+        messages = list(
+            await session.scalars(
+                select(ChatMessage).where(ChatMessage.conversation_id == conversation_id)
+            )
+        )
+    assert conversation is not None
+    assert any(item.role == "assistant" and item.content == "你好" for item in messages)
 
 
 async def test_chat_persists_conversation_and_context(

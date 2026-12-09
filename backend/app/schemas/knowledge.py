@@ -42,9 +42,9 @@ class DocumentRead(BaseModel):
     chunk_count: int = 0
     error_message: str | None = None
     created_at: datetime | None = None
-    # 相对 UPLOAD_DIR 的存放路径，例如 "1/a1b2c3.pdf"；上传者可见，不含宿主机绝对路径
+    # 相对 UPLOAD_DIR 的存放路径，例如 "1/a1b2c3.pdf"
     storage_path: str | None = None
-    # 给人看的说明，例如「服务器 uploads/1/a1b2c3.pdf」
+    # 本机完整绝对路径，例如「D:\\...\\backend\\data\\uploads\\1\\a1b2c3.pdf」
     storage_label: str | None = None
 
 

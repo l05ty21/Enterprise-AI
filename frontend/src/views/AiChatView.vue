@@ -143,7 +143,20 @@ async function send(text?: string): Promise<void> {
         onError(message) {
           target.error = true
           target.content = target.content || message
-          ElMessage.error(message)
+          const lowered = message.toLowerCase()
+          // 会话可能未落库或 id 已失效，清掉避免下一轮继续外键失败
+          if (
+            message.includes('会话') ||
+            message.includes('保存失败') ||
+            lowered.includes('foreign key') ||
+            lowered.includes('1452') ||
+            lowered.includes('rolled back')
+          ) {
+            activeConversationId.value = null
+          }
+          ElMessage.error(
+            message.length > 120 ? '会话保存失败，请刷新后新建对话重试' : message,
+          )
         },
       },
       controller.signal,

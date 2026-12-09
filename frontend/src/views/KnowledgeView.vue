@@ -246,9 +246,7 @@ async function handleUpload(options: UploadRequestOptions): Promise<void> {
     options.onSuccess(data)
     lastCheckpoint.value = null
     lastCheckpointTip.value = ''
-    const where =
-      data.storage_label ||
-      (data.storage_path ? `服务器 uploads/${data.storage_path}` : '')
+    const where = data.storage_label || data.storage_path || ''
     const kbName = selected.value?.name || '当前知识库'
     if (where) {
       lastStored.value = {
@@ -260,7 +258,7 @@ async function handleUpload(options: UploadRequestOptions): Promise<void> {
       ElMessage.success(`「${data.filename}」已入库。存放位置：${where}`)
       void ElMessageBox.alert(
         `文件：${data.filename}\n知识库：${kbName}\n存放位置：${where}\n\n也可在下方文档列表「存放位置」列查看。`,
-        '文件已保存到服务器',
+        '文件已保存',
         { confirmButtonText: '知道了', type: 'success' },
       )
     } else {
@@ -271,12 +269,20 @@ async function handleUpload(options: UploadRequestOptions): Promise<void> {
   } catch (error) {
     // element-plus 的 onError 期望 UploadAjaxError，这里只关心「让上传组件进入失败态」
     ;(options.onError as (err: unknown) => void)(error)
-    const tip = lastCheckpointTip.value
-    ElMessage.error(
-      tip
-        ? `${resolveErrorMessage(error, '上传失败')}。${tip}。请恢复网络后再次选择同一文件续传`
-        : `${resolveErrorMessage(error, '上传失败')}（可再次选择同一文件续传）`,
-    )
+    const checkpoint = lastCheckpoint.value
+    const reason = resolveErrorMessage(error, '上传失败')
+    // 分片已齐时失败多半是合并/向量化，不是网络中断；文案要和真实阶段一致
+    if (checkpoint?.phase === 'merging') {
+      ElMessage.error(
+        `${reason}。分片已全部上传，再次选择同一文件将重试合并入库（无需重传分片）。`,
+      )
+    } else if (checkpoint?.positionLabel) {
+      ElMessage.error(
+        `${reason}。断点：${checkpoint.positionLabel}。请再次选择同一文件从断点续传。`,
+      )
+    } else {
+      ElMessage.error(`${reason}（可再次选择同一文件续传）`)
+    }
   } finally {
     uploading.value = false
     uploadProgress.value = null
@@ -429,12 +435,17 @@ onMounted(loadBases)
             <div class="upload-progress-meta">
               文件「{{ lastUploadFileName }}」· 已确认
               {{ lastCheckpoint.uploadedChunks }}/{{ lastCheckpoint.totalChunks }} 分片 ·
-              再次选择同一文件即可从该位置续传
+              <template v-if="lastCheckpoint.phase === 'merging'">
+                分片已齐，再次选择同一文件将重试合并/向量化入库
+              </template>
+              <template v-else>
+                再次选择同一文件即可从该位置续传
+              </template>
             </div>
           </div>
         </div>
         <div v-else-if="lastStored" class="upload-stored">
-          <div class="upload-stored-title">文件已存到服务器</div>
+          <div class="upload-stored-title">文件已保存</div>
           <div class="upload-stored-row">
             <span class="upload-storage-label">文件</span>
             <span>{{ lastStored.filename }}</span>
@@ -477,10 +488,10 @@ onMounted(loadBases)
           <el-table-column label="大小" width="100">
             <template #default="{ row }">{{ formatSize(row.file_size) }}</template>
           </el-table-column>
-          <el-table-column label="存放位置" min-width="240" show-overflow-tooltip>
+          <el-table-column label="存放位置" min-width="360" show-overflow-tooltip>
             <template #default="{ row }">
               <code v-if="row.storage_label || row.storage_path" class="storage-path">
-                {{ row.storage_label || `服务器 uploads/${row.storage_path}` }}
+                {{ row.storage_label || row.storage_path }}
               </code>
               <span v-else class="storage-empty">-</span>
             </template>

@@ -49,7 +49,11 @@ export const knowledgeApi = {
   },
 
   getUploadStatus(kbId: number, uploadId: string) {
-    return apiClient.get<ResumableStatus>(`/knowledge-bases/${kbId}/uploads/${uploadId}`)
+    // 旧 upload_id 失效属于续传探测的正常情况，勿弹全局「会话不存在」
+    return apiClient.get<ResumableStatus>(
+      `/knowledge-bases/${kbId}/uploads/${uploadId}`,
+      { silent: true },
+    )
   },
 
   uploadChunk(kbId: number, uploadId: string, chunkIndex: number, blob: Blob) {

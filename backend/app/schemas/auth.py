@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 from app.core.config import settings
+from app.schemas.validators import validate_password, validate_phone
 
 
 class LoginRequest(BaseModel):
@@ -49,6 +52,7 @@ class CurrentUserOut(BaseModel):
     department_name: str | None = None
     is_superuser: bool = False
     must_change_password: bool = False
+    face_registered: bool = False
     roles: list[RoleBrief] = Field(default_factory=list)
     permissions: list[str] = Field(default_factory=list)
 
@@ -71,6 +75,39 @@ class PasswordChangeRequest(BaseModel):
 
 class ProfileUpdateRequest(BaseModel):
     real_name: str | None = Field(default=None, max_length=64)
-    email: EmailStr | None = None
-    phone: str | None = Field(default=None, max_length=32)
+    email: EmailStr
+    phone: str = Field(min_length=11, max_length=32)
     avatar: str | None = Field(default=None, max_length=512)
+
+    @field_validator("phone")
+    @classmethod
+    def _check_phone(cls, value: str) -> str:
+        return validate_phone(value)
+
+
+class ForgotPasswordSendRequest(BaseModel):
+    organization_code: str = Field(min_length=1, max_length=64)
+    channel: Literal["email", "phone"]
+    account: str = Field(min_length=3, max_length=128, description="邮箱或手机号")
+
+
+class ForgotPasswordResetRequest(BaseModel):
+    organization_code: str = Field(min_length=1, max_length=64)
+    channel: Literal["email", "phone"]
+    account: str = Field(min_length=3, max_length=128)
+    code: str = Field(min_length=4, max_length=16)
+    new_password: str = Field(min_length=8, max_length=128)
+
+    @field_validator("new_password")
+    @classmethod
+    def _check_strength(cls, value: str) -> str:
+        return validate_password(value)
+
+
+class ForgotPasswordSendResponse(BaseModel):
+    message: str
+    channel: str
+    masked_target: str
+    expires_in: int = 600
+    # 仅开发环境返回，方便本地联调
+    dev_code: str | None = None

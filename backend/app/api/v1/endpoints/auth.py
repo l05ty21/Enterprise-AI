@@ -8,6 +8,9 @@ from fastapi import APIRouter, Request  # 路由分组、读取客户端 IP/UA
 from app.api.deps import DBDep, CurrentUserDep  # 注入数据库会话、当前登录用户
 from app.schemas.auth import (  # 请求/响应的 Pydantic 模型
     CurrentUserOut,  # /me 返回的当前用户信息
+    ForgotPasswordResetRequest,
+    ForgotPasswordSendRequest,
+    ForgotPasswordSendResponse,
     LoginRequest,  # 登录入参：企业编码、用户名、密码
     LogoutRequest,  # 退出时可带 refresh_token
     PasswordChangeRequest,  # 改密入参
@@ -76,3 +79,26 @@ async def change_password(
     # PUT /auth/me/password：校验旧密码后写入新哈希，并清除「必须改密」标记
     await AuthService(db).change_password(current.user, payload)
     return MessageResponse(message="密码修改成功，请重新登录")
+
+
+@router.post(
+    "/forgot-password/send-code",
+    response_model=ForgotPasswordSendResponse,
+    summary="忘记密码：发送邮箱/手机验证码",
+)
+async def forgot_password_send_code(
+    payload: ForgotPasswordSendRequest, db: DBDep
+) -> ForgotPasswordSendResponse:
+    return await AuthService(db).send_password_reset_code(payload)
+
+
+@router.post(
+    "/forgot-password/reset",
+    response_model=MessageResponse,
+    summary="忘记密码：验证码重置密码",
+)
+async def forgot_password_reset(
+    payload: ForgotPasswordResetRequest, db: DBDep
+) -> MessageResponse:
+    await AuthService(db).reset_password_with_code(payload)
+    return MessageResponse(message="密码已重置，请使用新密码登录")

@@ -3,6 +3,9 @@ import { apiClient } from './client'
 import type { MessageResponse } from '@/types/api'
 import type {
   CurrentUser,
+  ForgotPasswordResetPayload,
+  ForgotPasswordSendPayload,
+  ForgotPasswordSendResult,
   LoginPayload,
   PasswordPayload,
   ProfilePayload,
@@ -15,9 +18,12 @@ export const authApi = {
   },
 
   logout(refreshToken?: string | null) {
-    return apiClient.post<MessageResponse>('/auth/logout', {
-      refresh_token: refreshToken ?? undefined,
-    })
+    // 退出演示要快：短超时 + 静默失败；本机未开 Redis 时后端也可能偏慢
+    return apiClient.post<MessageResponse>(
+      '/auth/logout',
+      { refresh_token: refreshToken ?? undefined },
+      { timeout: 3000, silent: true },
+    )
   },
 
   me() {
@@ -30,5 +36,13 @@ export const authApi = {
 
   changePassword(payload: PasswordPayload) {
     return apiClient.put<MessageResponse>('/auth/me/password', payload)
+  },
+
+  sendForgotPasswordCode(payload: ForgotPasswordSendPayload) {
+    return apiClient.post<ForgotPasswordSendResult>('/auth/forgot-password/send-code', payload)
+  },
+
+  resetForgotPassword(payload: ForgotPasswordResetPayload) {
+    return apiClient.post<MessageResponse>('/auth/forgot-password/reset', payload)
   },
 }

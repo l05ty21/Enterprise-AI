@@ -7,4 +7,12 @@ export interface SensorReading {
   created_at: string
   over_threshold: boolean
   threshold_celsius: number
+  online?: boolean
+}
+
+export interface SensorHistoryPoint {
+  temperature: number
+  humidity: number
+  created_at: string
+  over_threshold: boolean
 }

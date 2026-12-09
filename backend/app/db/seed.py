@@ -15,6 +15,8 @@ import asyncio
 
 from sqlalchemy import select
 
+from datetime import timedelta
+
 from app.core.config import settings
 from app.core.constants import (
     PERMISSION_DEFINITIONS,
@@ -24,9 +26,46 @@ from app.core.constants import (
 from app.core.security import hash_password
 from app.db.base import Base
 from app.db.session import get_engine, get_session_factory, dispose_engine
+from app.models.billing import BillingPlan
 from app.models.organization import Department, Organization
 from app.models.rbac import Permission, Role, RolePermission, UserRole
 from app.models.user import User
+from app.utils.datetime import now_naive
+
+BILLING_PLAN_SEED: list[dict] = [
+    {
+        "code": "basic",
+        "name": "基础版（月付）",
+        "billing_period": "month",
+        "price_cent": 9900,
+        "seat_limit": 20,
+        "description": "适合小团队：20 席位，知识库与 AI 助手",
+    },
+    {
+        "code": "basic",
+        "name": "基础版（年付）",
+        "billing_period": "year",
+        "price_cent": 99900,
+        "seat_limit": 20,
+        "description": "基础版年付更优惠（约 10 个月价格）",
+    },
+    {
+        "code": "pro",
+        "name": "专业版（月付）",
+        "billing_period": "month",
+        "price_cent": 29900,
+        "seat_limit": 100,
+        "description": "适合中型企业：100 席位，更高容量",
+    },
+    {
+        "code": "pro",
+        "name": "专业版（年付）",
+        "billing_period": "year",
+        "price_cent": 299900,
+        "seat_limit": 100,
+        "description": "专业版年付更优惠",
+    },
+]
 
 
 async def ensure_tables() -> None:
@@ -98,17 +137,54 @@ async def seed_roles(
     return roles
 
 
+async def seed_billing_plans(session) -> int:
+    existing = {
+        (plan.code, plan.billing_period): plan
+        for plan in (await session.scalars(select(BillingPlan))).all()
+    }
+    created = 0
+    for item in BILLING_PLAN_SEED:
+        key = (item["code"], item["billing_period"])
+        row = existing.get(key)
+        if row is None:
+            session.add(BillingPlan(**item, is_enabled=1))
+            created += 1
+        else:
+            row.name = item["name"]
+            row.price_cent = item["price_cent"]
+            row.seat_limit = item["seat_limit"]
+            row.description = item["description"]
+            row.is_enabled = 1
+    await session.flush()
+    return created
+
+
 async def seed_organization(session) -> Organization:
     organization = await session.scalar(
         select(Organization).where(Organization.code == settings.FIRST_ORG_CODE)
     )
+    trial_days = max(1, settings.BILLING_TRIAL_DAYS)
     if organization is None:
         organization = Organization(
-            name=settings.FIRST_ORG_NAME, code=settings.FIRST_ORG_CODE, status=1
+            name=settings.FIRST_ORG_NAME,
+            code=settings.FIRST_ORG_CODE,
+            status=1,
+            plan_code=None,
+            seat_limit=settings.BILLING_TRIAL_SEAT_LIMIT,
+            expires_at=now_naive() + timedelta(days=trial_days),
+            billing_status="trial",
         )
         session.add(organization)
         await session.flush()
         print(f"[seed] 创建企业: {organization.name} ({organization.code})")
+    else:
+        # 兼容旧库：补齐订阅字段默认值
+        if organization.expires_at is None:
+            organization.expires_at = now_naive() + timedelta(days=trial_days)
+        if not organization.billing_status:
+            organization.billing_status = "trial"
+        if not organization.seat_limit:
+            organization.seat_limit = settings.BILLING_TRIAL_SEAT_LIMIT
     return organization
 
 
@@ -173,14 +249,25 @@ async def run(create_tables: bool = False) -> None:
         organization = await seed_organization(session)
         permission_ids = await seed_permissions(session)
         roles = await seed_roles(session, organization.id, permission_ids)
+        # 已开通的其他企业也同步内置角色权限（例如新增 menu:iot）
+        other_orgs = list(
+            await session.scalars(
+                select(Organization).where(Organization.id != organization.id)
+            )
+        )
+        for org in other_orgs:
+            await seed_roles(session, org.id, permission_ids)
         await seed_departments(session, organization.id)
         await seed_admin(session, organization, roles)
+        plans_created = await seed_billing_plans(session)
         await session.commit()
 
         print("[seed] 完成：")
         print(f"       企业      : {organization.name} ({organization.code})")
         print(f"       权限点    : {len(permission_ids)} 个")
         print(f"       内置角色  : {', '.join(roles)}")
+        print(f"       同步企业  : {1 + len(other_orgs)} 个")
+        print(f"       计费套餐  : {plans_created} 条新增/已同步")
         print(f"       登录账号  : {settings.FIRST_SUPERUSER_USERNAME}")
         print(f"       初始密码  : {settings.FIRST_SUPERUSER_PASSWORD}")
 

@@ -14,7 +14,7 @@ from collections.abc import AsyncIterator
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.ai import gateway
 from app.ai.crypto import encrypt_api_key, mask_api_key
@@ -248,6 +248,8 @@ class AIService:
     async def _persist_user_message(
         self, conversation: Conversation, content: str
     ) -> None:
+        if conversation.id is None:
+            await self.session.flush()
         await self.chat_messages.add(
             ChatMessage(
                 conversation_id=conversation.id,
@@ -266,11 +268,15 @@ class AIService:
         *,
         model_name: str | None = None,
         citations: list[Citation] | None = None,
+        session: AsyncSession | None = None,
     ) -> None:
+        db = session or self.session
+        messages = ChatMessageRepository(db)
+        conversations = ConversationRepository(db)
         references = None
         if citations:
             references = [item.model_dump() for item in citations]
-        await self.chat_messages.add(
+        await messages.add(
             ChatMessage(
                 conversation_id=conversation_id,
                 role="assistant",
@@ -279,7 +285,91 @@ class AIService:
                 references_json=references,
             )
         )
-        await self.conversations.touch(conversation_id)
+        await conversations.touch(conversation_id)
+
+    async def _commit_turn_start(
+        self, conversation: Conversation, user_content: str
+    ) -> int:
+        """先落库会话 + 用户消息并 commit。
+
+        流式 SSE 跨时长请求时，必须在开流前把父行提交掉，
+        否则后续写 chat_messages 会触发外键 1452。
+        """
+        await self.session.flush()
+        if conversation.id is None:
+            raise BadRequestError("会话创建失败")
+        await self._persist_user_message(conversation, user_content)
+        await self.session.commit()
+        return conversation.id
+
+    async def _ensure_conversation_row(
+        self,
+        session: AsyncSession,
+        *,
+        conversation_id: int,
+        organization_id: int,
+        user_id: int,
+        title: str,
+    ) -> None:
+        """保存助手消息前确认父会话存在；若事务曾丢失则按原 id 补回。"""
+        existing = await session.get(Conversation, conversation_id)
+        if existing is not None:
+            return
+        session.add(
+            Conversation(
+                id=conversation_id,
+                organization_id=organization_id,
+                user_id=user_id,
+                title=title or "新对话",
+                conversation_type="chat",
+            )
+        )
+        await session.flush()
+
+    async def _bound_session_factory(self) -> async_sessionmaker[AsyncSession]:
+        """基于当前请求连接的 AsyncEngine 建短会话（测试 SQLite / 生产 MySQL 都正确）。"""
+        # AsyncSession.get_bind() 返回的是同步 Engine，不能直接给 async_sessionmaker
+        connection = await self.session.connection()
+        return async_sessionmaker(
+            bind=connection.engine,
+            class_=AsyncSession,
+            expire_on_commit=False,
+            autoflush=False,
+        )
+
+    async def _save_assistant_turn(
+        self,
+        *,
+        factory: async_sessionmaker[AsyncSession],
+        conversation_id: int,
+        organization_id: int,
+        user_id: int,
+        user_content: str,
+        content: str,
+        model_name: str | None = None,
+        citations: list[Citation] | None = None,
+    ) -> None:
+        """用独立 Session 落库助手回复，避免 SSE 期间请求级 Session 失效。"""
+        async with factory() as save_session:
+            try:
+                await self._ensure_conversation_row(
+                    save_session,
+                    conversation_id=conversation_id,
+                    organization_id=organization_id,
+                    user_id=user_id,
+                    title=self._title_from_text(user_content),
+                )
+                await self._persist_assistant_message(
+                    conversation_id,
+                    content,
+                    model_name=model_name,
+                    citations=citations,
+                    session=save_session,
+                )
+                await save_session.commit()
+            except Exception:
+                await save_session.rollback()
+                raise
 
     # 检索到资料后塞进 system：要求按资料答，可用 [1][2] 标注，禁止瞎编
     RAG_PROMPT = (
@@ -320,25 +410,32 @@ class AIService:
         conversation = await self._ensure_conversation(
             organization_id, user_id, payload, user_content=user_content
         )
+        # 历史必须在写入本轮用户消息之前读取，避免把当前问句重复拼进上下文
         history = await self._history_messages(conversation.id)
         base_messages = self._build_messages(payload, history, user_content)
         messages, citations = await self._with_rag(
             organization_id, payload, base_messages, user_content
         )
 
-        await self._persist_user_message(conversation, user_content)
+        conversation_id = await self._commit_turn_start(conversation, user_content)
         started_at = time.perf_counter()
-        result = await gateway.chat(
-            self.session,
-            organization_id=organization_id,
-            user_id=user_id,
-            messages=messages,
-            config_id=payload.model_config_id,
-            temperature=payload.temperature,
-            max_tokens=payload.max_tokens,
-        )
+        try:
+            result = await gateway.chat(
+                self.session,
+                organization_id=organization_id,
+                user_id=user_id,
+                messages=messages,
+                config_id=payload.model_config_id,
+                temperature=payload.temperature,
+                max_tokens=payload.max_tokens,
+            )
+        except Exception:
+            # gateway 失败路径可能已 commit 用量；保证会话可继续
+            await self.session.rollback()
+            raise
+
         await self._persist_assistant_message(
-            conversation.id,
+            conversation_id,
             result.content,
             model_name=result.model,
             citations=citations,
@@ -347,7 +444,7 @@ class AIService:
         return ChatResponse(
             content=result.content,
             model=result.model,
-            conversation_id=conversation.id,
+            conversation_id=conversation_id,
             input_tokens=result.input_tokens,
             output_tokens=result.output_tokens,
             latency_ms=int((time.perf_counter() - started_at) * 1000),
@@ -368,41 +465,49 @@ class AIService:
             organization_id, payload, base_messages, user_content
         )
 
-        await self._persist_user_message(conversation, user_content)
-        await self.session.flush()
-        conversation_id = conversation.id
+        # 开流前先提交父会话 + 用户消息，避免 SSE 期间事务回滚导致外键失败
+        conversation_id = await self._commit_turn_start(conversation, user_content)
+        config_id = payload.model_config_id
+        temperature = payload.temperature
+        max_tokens = payload.max_tokens
+        # 提前固定 AsyncEngine：StreamingResponse 返回后请求级 Session 可能被关闭
+        session_factory = await self._bound_session_factory()
 
         async def token_stream() -> AsyncIterator[str]:
             chunks: list[str] = []
-            model_name: str | None = None
-            try:
-                async for text in gateway.stream_chat(
-                    self.session,
+            # 流式阶段使用独立 Session：请求级 db 依赖可能在 StreamingResponse
+            # 返回后被回收，继续用 self.session 写库会丢父行或 PendingRollback。
+            async with session_factory() as stream_session:
+                try:
+                    async for text in gateway.stream_chat(
+                        stream_session,
+                        organization_id=organization_id,
+                        user_id=user_id,
+                        messages=messages,
+                        config_id=config_id,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                    ):
+                        chunks.append(text)
+                        yield text
+                except Exception:
+                    try:
+                        await stream_session.rollback()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    raise
+
+            content = "".join(chunks).strip()
+            if content:
+                await self._save_assistant_turn(
+                    factory=session_factory,
+                    conversation_id=conversation_id,
                     organization_id=organization_id,
                     user_id=user_id,
-                    messages=messages,
-                    config_id=payload.model_config_id,
-                    temperature=payload.temperature,
-                    max_tokens=payload.max_tokens,
-                ):
-                    chunks.append(text)
-                    yield text
-                # gateway 会把用量写进 session；这里补写 assistant 消息
-                content = "".join(chunks).strip()
-                if content:
-                    # 尽量从用量日志拿不到 model 名时用配置默认展示
-                    model_name = model_name or None
-                    await self._persist_assistant_message(
-                        conversation_id,
-                        content,
-                        model_name=model_name,
-                        citations=citations,
-                    )
-                await self.session.commit()
-            except Exception:
-                # 用户消息已写入；失败时仍提交，避免整段回滚丢上下文
-                await self.session.commit()
-                raise
+                    user_content=user_content,
+                    content=content,
+                    citations=citations,
+                )
 
         return token_stream(), citations, conversation_id
 

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from sqlalchemy import ForeignKey, Index, SmallInteger, String
+from datetime import datetime
+
+from sqlalchemy import DateTime, ForeignKey, Index, Integer, SmallInteger, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, CreatedAtMixin, TimestampMixin
@@ -19,6 +21,21 @@ class Organization(Base, TimestampMixin):
     )
     status: Mapped[int] = mapped_column(
         SmallInteger, nullable=False, server_default="1", comment="1 启用 / 0 停用"
+    )
+    plan_code: Mapped[str | None] = mapped_column(
+        String(32), nullable=True, comment="当前套餐编码 basic/pro"
+    )
+    seat_limit: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="20", comment="启用账号席位上限"
+    )
+    expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True, comment="订阅到期时间"
+    )
+    billing_status: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        server_default="trial",
+        comment="trial/active/expired",
     )
 
 

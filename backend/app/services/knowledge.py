@@ -69,7 +69,7 @@ def _to_base_read(
 
 
 def _rel_storage_path(absolute: str | None) -> str | None:
-    """把绝对路径收成相对 UPLOAD_DIR 的展示路径，避免把宿主机盘符暴露给前端。"""
+    """把路径收成相对 UPLOAD_DIR 的路径（API 字段 storage_path）。"""
     if not absolute:
         return None
     try:
@@ -80,15 +80,22 @@ def _rel_storage_path(absolute: str | None) -> str | None:
         return name or None
 
 
-def _storage_label(rel_path: str | None) -> str | None:
-    if not rel_path:
+def _absolute_storage_label(path: str | Path | None) -> str | None:
+    """展示用本机完整绝对路径。"""
+    if path is None:
         return None
-    return f"服务器 uploads/{rel_path}"
+    text = str(path).strip()
+    if not text:
+        return None
+    return str(Path(text).resolve())
 
 
 def _temp_storage_paths(organization_id: int, upload_id: str) -> tuple[str, str]:
     rel = f"resumable/{organization_id}/{upload_id}"
-    return rel, f"服务器暂存 uploads/{rel}/"
+    absolute = (
+        Path(settings.UPLOAD_DIR) / "resumable" / str(organization_id) / upload_id
+    ).resolve()
+    return rel, str(absolute)
 
 
 def _to_document_read(document: Document) -> DocumentRead:
@@ -104,7 +111,7 @@ def _to_document_read(document: Document) -> DocumentRead:
         error_message=document.error_message,
         created_at=document.created_at,
         storage_path=rel,
-        storage_label=_storage_label(rel),
+        storage_label=_absolute_storage_label(document.file_path),
     )
 
 
@@ -375,8 +382,10 @@ class KnowledgeService:
             document = await self.upload_document(
                 organization_id, user_id, kb_id, session.filename, data
             )
-        finally:
-            store.abort(organization_id, upload_id)
+        except Exception:
+            # 向量化等失败时保留分片会话，便于再次 complete，避免误报「会话不存在」
+            raise
+        store.abort(organization_id, upload_id)
         return document
 
     async def abort_resumable_upload(

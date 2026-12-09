@@ -81,13 +81,18 @@ class UserService:
     async def create_user(self, organization_id: int, payload: UserCreate) -> UserRead:
         if await self.users.username_exists(organization_id, payload.username):
             raise ConflictError("用户名已存在")
-        if payload.email and await self.users.email_exists(
-            organization_id, str(payload.email)
-        ):
+        if await self.users.email_exists(organization_id, str(payload.email)):
             raise ConflictError("邮箱已被使用")
+        if await self.users.phone_exists(organization_id, payload.phone):
+            raise ConflictError("手机号已被使用")
         await self._validate_relations(
             organization_id, payload.department_id, payload.role_ids
         )
+        # 启用账号才占席位
+        if payload.status == 1:
+            from app.services.billing import BillingService
+
+            await BillingService(self.session).assert_can_add_user(organization_id)
 
         user = User(
             organization_id=organization_id,
@@ -95,7 +100,7 @@ class UserService:
             username=payload.username,
             password_hash=hash_password(payload.password),
             real_name=payload.real_name,
-            email=str(payload.email) if payload.email else None,
+            email=str(payload.email),
             phone=payload.phone,
             avatar=payload.avatar,
             status=payload.status,
@@ -129,15 +134,24 @@ class UserService:
             raise BadRequestError("不能禁用当前登录账号")
 
         if "email" in data:
-            if data["email"]:
-                email = str(data["email"])
-                if await self.users.email_exists(
-                    organization_id, email, exclude_id=user.id
-                ):
-                    raise ConflictError("邮箱已被使用")
-                data["email"] = email
-            else:
-                data["email"] = None
+            if not data["email"]:
+                raise BadRequestError("邮箱为必填项，不能为空")
+            email = str(data["email"])
+            if await self.users.email_exists(
+                organization_id, email, exclude_id=user.id
+            ):
+                raise ConflictError("邮箱已被使用")
+            data["email"] = email
+
+        if "phone" in data:
+            if not data["phone"]:
+                raise BadRequestError("手机号为必填项，不能为空")
+            phone = str(data["phone"])
+            if await self.users.phone_exists(
+                organization_id, phone, exclude_id=user.id
+            ):
+                raise ConflictError("手机号已被使用")
+            data["phone"] = phone
 
         if role_ids is not None:
             await self._validate_relations(
@@ -145,6 +159,12 @@ class UserService:
             )
         elif "department_id" in data:
             await self._validate_relations(organization_id, data["department_id"], [])
+
+        # 从禁用改为启用时占用席位
+        if data.get("status") == 1 and user.status != 1:
+            from app.services.billing import BillingService
+
+            await BillingService(self.session).assert_can_add_user(organization_id)
 
         password = data.pop("password", None)
         if password:

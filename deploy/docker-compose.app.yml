@@ -93,6 +93,24 @@ services:
       RAG_TOP_K: ${RAG_TOP_K:-5}
       RAG_MIN_SCORE: ${RAG_MIN_SCORE:-0.2}
       EMBEDDING_BATCH_SIZE: ${EMBEDDING_BATCH_SIZE:-10}
+      # 邮件 / 短信（找回密码）
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-465}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      SMTP_FROM_NAME: ${SMTP_FROM_NAME:-智企协同}
+      SMTP_USE_TLS: ${SMTP_USE_TLS:-false}
+      SMTP_USE_SSL: ${SMTP_USE_SSL:-true}
+      SMS_PROVIDER: ${SMS_PROVIDER:-ihuyi}
+      SMS_IHUYI_API_ID: ${SMS_IHUYI_API_ID:-}
+      SMS_IHUYI_API_KEY: ${SMS_IHUYI_API_KEY:-}
+      SMS_IHUYI_TEMPLATE_ID: ${SMS_IHUYI_TEMPLATE_ID:-1}
+      SMS_ACCESS_KEY_ID: ${SMS_ACCESS_KEY_ID:-}
+      SMS_ACCESS_KEY_SECRET: ${SMS_ACCESS_KEY_SECRET:-}
+      SMS_SIGN_NAME: ${SMS_SIGN_NAME:-}
+      SMS_TEMPLATE_CODE: ${SMS_TEMPLATE_CODE:-}
+      SMS_REGION_ID: ${SMS_REGION_ID:-cn-hangzhou}
       TZ: Asia/Shanghai
     volumes:
       # 知识库原始文件必须持久化，否则容器重建后 file_path 全部失效

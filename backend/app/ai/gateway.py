@@ -215,8 +215,9 @@ async def stream_chat(
             input_tokens=input_tokens,
             output_tokens=output_tokens,
         )
-        if status_value != "success":
-            await session.commit()  # 失败路径先落盘日志
+        # 成功/失败都立刻提交用量，避免占用外层长事务；
+        # 也避免 SSE 结束后请求 Session 被回收导致日志丢失。
+        await session.commit()
 
 
 async def embed(

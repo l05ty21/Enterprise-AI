@@ -38,7 +38,14 @@ class RedisTokenStore:
     def __init__(self, url: str) -> None:
         from redis.asyncio import Redis  # 延迟导入，避免无 Redis 时的启动失败
 
-        self._redis = Redis.from_url(url, encoding="utf-8", decode_responses=True)
+        # 本地常忘开 Redis；短超时失败后立刻走内存兜底，避免退出登录卡几秒～十几秒
+        self._redis = Redis.from_url(
+            url,
+            encoding="utf-8",
+            decode_responses=True,
+            socket_connect_timeout=0.5,
+            socket_timeout=0.5,
+        )
         self._fallback = InMemoryTokenStore()
 
     async def revoke(self, jti: str, expires_at: datetime) -> None:

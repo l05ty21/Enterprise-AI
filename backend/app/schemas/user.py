@@ -5,26 +5,21 @@ from datetime import datetime
 from pydantic import BaseModel, EmailStr, Field, field_validator
 
 from app.schemas.auth import RoleBrief
+from app.schemas.validators import validate_password, validate_phone
 
 USERNAME_PATTERN = r"^[A-Za-z][A-Za-z0-9_.-]{2,63}$"
 
-
-def _validate_password(value: str) -> str:
-    if len(value) < 8:
-        raise ValueError("密码长度不能少于 8 位")
-    if not any(ch.isalpha() for ch in value):
-        raise ValueError("密码必须包含字母")
-    if not any(ch.isdigit() for ch in value):
-        raise ValueError("密码必须包含数字")
-    return value
+# 兼容旧引用名
+_validate_password = validate_password
+_validate_phone = validate_phone
 
 
 class UserCreate(BaseModel):
     username: str = Field(pattern=USERNAME_PATTERN, description="3-64 位，字母开头")
     password: str = Field(min_length=8, max_length=128)
     real_name: str | None = Field(default=None, max_length=64)
-    email: EmailStr | None = None
-    phone: str | None = Field(default=None, max_length=32)
+    email: EmailStr
+    phone: str = Field(min_length=11, max_length=32)
     avatar: str | None = Field(default=None, max_length=512)
     department_id: int | None = None
     status: int = Field(default=1, ge=0, le=1)
@@ -34,6 +29,11 @@ class UserCreate(BaseModel):
     @classmethod
     def _check_password(cls, value: str) -> str:
         return _validate_password(value)
+
+    @field_validator("phone")
+    @classmethod
+    def _check_phone(cls, value: str) -> str:
+        return _validate_phone(value)
 
     @field_validator("role_ids")
     @classmethod
@@ -58,6 +58,13 @@ class UserUpdate(BaseModel):
     @classmethod
     def _check_password(cls, value: str | None) -> str | None:
         return None if value is None else _validate_password(value)
+
+    @field_validator("phone")
+    @classmethod
+    def _check_phone(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return _validate_phone(value)
 
     @field_validator("role_ids")
     @classmethod

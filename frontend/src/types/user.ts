@@ -19,6 +19,7 @@ export interface CurrentUser {
   department_name: string | null
   is_superuser: boolean
   must_change_password: boolean
+  face_registered?: boolean
   roles: RoleBrief[]
   permissions: string[]
 }
@@ -63,11 +64,33 @@ export interface UserCreatePayload {
   username: string
   password: string
   real_name?: string | null
-  email?: string | null
-  phone?: string | null
+  email: string
+  phone: string
   department_id?: number | null
   status?: number
   role_ids?: number[]
+}
+
+export interface ForgotPasswordSendPayload {
+  organization_code: string
+  channel: 'email' | 'phone'
+  account: string
+}
+
+export interface ForgotPasswordSendResult {
+  message: string
+  channel: string
+  masked_target: string
+  expires_in: number
+  dev_code?: string | null
+}
+
+export interface ForgotPasswordResetPayload {
+  organization_code: string
+  channel: 'email' | 'phone'
+  account: string
+  code: string
+  new_password: string
 }
 
 export type UserUpdatePayload = Partial<Omit<UserCreatePayload, 'username'>> & {
@@ -76,8 +99,8 @@ export type UserUpdatePayload = Partial<Omit<UserCreatePayload, 'username'>> & {
 
 export interface ProfilePayload {
   real_name?: string | null
-  email?: string | null
-  phone?: string | null
+  email: string
+  phone: string
   avatar?: string | null
 }
 

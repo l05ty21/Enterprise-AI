@@ -5,6 +5,8 @@ Alembic 与 ``Base.metadata.create_all`` 都依赖这里的导入来发现全部
 
 from app.models.approval import ApprovalInstance, ApprovalTask, ApprovalTemplate
 from app.models.attachment import Attachment
+from app.models.attendance import AttendanceRecord, PasswordResetCode, UserFaceProfile
+from app.models.billing import BillingOrder, BillingPlan
 from app.models.chat import AIModelConfig, AIUsageLog, ChatMessage, Conversation
 from app.models.iot import SensorReading
 from app.models.knowledge import Document, DocumentChunk, KnowledgeBase
@@ -44,4 +46,9 @@ __all__ = [
     "OperationLog",
     "LoginLog",
     "SensorReading",
+    "BillingPlan",
+    "BillingOrder",
+    "UserFaceProfile",
+    "AttendanceRecord",
+    "PasswordResetCode",
 ]

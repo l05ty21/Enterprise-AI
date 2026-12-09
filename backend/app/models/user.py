@@ -42,5 +42,6 @@ class User(Base, TimestampMixin):
     __table_args__ = (
         UniqueConstraint("organization_id", "username", name="uk_user_org_username"),
         UniqueConstraint("organization_id", "email", name="uk_user_org_email"),
+        UniqueConstraint("organization_id", "phone", name="uk_user_org_phone"),
         Index("idx_user_department", "department_id"),
     )

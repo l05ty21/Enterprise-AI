@@ -5,6 +5,13 @@ import type { ApiError } from '@/types/api'
 import type { TokenPair } from '@/types/user'
 import { clearTokens, getAccessToken, getRefreshToken, setTokens } from '@/utils/token'
 
+declare module 'axios' {
+  export interface AxiosRequestConfig {
+    /** 为 true 时不弹全局错误提示（由调用方自行处理，如续传探测旧会话） */
+    silent?: boolean
+  }
+}
+
 const baseURL = import.meta.env.VITE_API_BASE_URL || '/api/v1'
 
 export const apiClient = axios.create({
@@ -90,7 +97,7 @@ apiClient.interceptors.response.use(
       return Promise.reject(error)
     }
 
-    if (!isAuthEndpoint) {
+    if (!isAuthEndpoint && !config?.silent) {
       const message = error.response?.data?.message ?? '网络异常，请稍后重试'
       ElMessage.error(message)
     }

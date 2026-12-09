@@ -5,6 +5,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   ArrowDown,
   Bell,
+  Camera,
   ChatDotRound,
   Checked,
   Expand,
@@ -14,6 +15,7 @@ import {
   OfficeBuilding,
   Setting,
   Tickets,
+  TrendCharts,
   User,
 } from '@element-plus/icons-vue'
 
@@ -35,7 +37,9 @@ const canUser = computed(() => auth.has('user:read'))
 const canRole = computed(() => auth.has('role:read'))
 const canDepartment = computed(() => auth.has('department:read'))
 const canOrganization = computed(() => canUser.value || canRole.value || canDepartment.value)
-const canSystem = computed(() => auth.has('system:config'))
+const canSystem = computed(
+  () => auth.has('system:config') || auth.isSuperuser,
+)
 
 const unreadCount = ref(0)
 const notifyLoading = ref(false)
@@ -179,12 +183,31 @@ onBeforeUnmount(() => {
             <el-icon><Setting /></el-icon>
             <span>系统设置</span>
           </template>
-          <el-menu-item index="/ai-models">AI 模型配置</el-menu-item>
+          <el-menu-item v-if="auth.has('system:config')" index="/ai-models">
+            AI 模型配置
+          </el-menu-item>
+          <el-menu-item v-if="auth.has('system:config')" index="/billing">
+            订阅计费
+          </el-menu-item>
+          <el-menu-item v-if="auth.isSuperuser" index="/organizations">
+            开通企业
+          </el-menu-item>
+          <el-menu-item v-if="auth.isSuperuser" index="/billing-orders">
+            订单确认
+          </el-menu-item>
         </el-sub-menu>
 
         <el-menu-item v-if="auth.has('knowledge:read')" index="/knowledge">
           <el-icon><Files /></el-icon>
           <template #title>知识库</template>
+        </el-menu-item>
+        <el-menu-item v-if="auth.has('iot:read')" index="/iot">
+          <el-icon><TrendCharts /></el-icon>
+          <template #title>现场监测</template>
+        </el-menu-item>
+        <el-menu-item v-if="!auth.isSuperuser" index="/attendance">
+          <el-icon><Camera /></el-icon>
+          <template #title>人脸打卡</template>
         </el-menu-item>
         <el-menu-item v-if="auth.has('ticket:read')" index="/tickets">
           <el-icon><Tickets /></el-icon>
@@ -280,6 +303,24 @@ onBeforeUnmount(() => {
       </el-header>
 
       <el-main class="layout-main">
+        <el-alert
+          v-if="
+            !auth.isSuperuser &&
+            auth.user &&
+            !auth.user.face_registered &&
+            route.path !== '/attendance' &&
+            route.path !== '/profile'
+          "
+          type="warning"
+          show-icon
+          :closable="false"
+          style="margin-bottom: 12px"
+          title="尚未注册人脸（与已注册账号不同：未注册无法打卡）"
+        >
+          <el-button type="warning" size="small" @click="router.push('/profile')">
+            去录入人脸
+          </el-button>
+        </el-alert>
         <router-view v-slot="{ Component }">
           <transition name="fade" mode="out-in">
             <component :is="Component" />

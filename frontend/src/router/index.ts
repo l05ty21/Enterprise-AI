@@ -8,6 +8,10 @@ declare module 'vue-router' {
     icon?: string
     permission?: string
     public?: boolean
+    /** 仅平台超级管理员可访问（开通企业等） */
+    requiresSuperuser?: boolean
+    /** 平台超级管理员禁止访问（如企业人脸打卡） */
+    denySuperuser?: boolean
   }
 }
 
@@ -60,6 +64,23 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '部门管理', icon: 'OfficeBuilding', permission: 'department:read' },
       },
       {
+        path: 'iot',
+        name: 'IoTMonitor',
+        component: () => import('@/views/IoTMonitorView.vue'),
+        meta: { title: '现场监测', icon: 'TrendCharts', permission: 'iot:read' },
+      },
+      {
+        path: 'attendance',
+        name: 'Attendance',
+        component: () => import('@/views/AttendanceView.vue'),
+        meta: {
+          title: '人脸打卡',
+          icon: 'Camera',
+          /** 平台超管不做企业人脸打卡；企业账号均可进入 */
+          denySuperuser: true,
+        },
+      },
+      {
         path: 'tickets',
         name: 'Tickets',
         component: () => import('@/views/TicketView.vue'),
@@ -76,6 +97,36 @@ const routes: RouteRecordRaw[] = [
         name: 'AiModels',
         component: () => import('@/views/AiModelConfigView.vue'),
         meta: { title: 'AI 模型配置', icon: 'Setting', permission: 'system:config' },
+      },
+      {
+        path: 'organizations',
+        name: 'Organizations',
+        component: () => import('@/views/OrganizationsView.vue'),
+        meta: {
+          title: '开通企业',
+          icon: 'OfficeBuilding',
+          requiresSuperuser: true,
+        },
+      },
+      {
+        path: 'billing-orders',
+        name: 'BillingOrders',
+        component: () => import('@/views/BillingOrdersAdminView.vue'),
+        meta: {
+          title: '订单确认',
+          icon: 'CreditCard',
+          requiresSuperuser: true,
+        },
+      },
+      {
+        path: 'billing',
+        name: 'Billing',
+        component: () => import('@/views/BillingView.vue'),
+        meta: {
+          title: '订阅计费',
+          icon: 'CreditCard',
+          permission: 'system:config',
+        },
       },
       {
         path: 'profile',
@@ -132,6 +183,14 @@ router.beforeEach(async (to) => {
 
   if (auth.user?.must_change_password && to.path !== '/profile') {
     return { path: '/profile', query: { force_password: '1' } }
+  }
+
+  if (to.meta.requiresSuperuser && !auth.isSuperuser) {
+    return { path: '/403' }
+  }
+
+  if (to.meta.denySuperuser && auth.isSuperuser) {
+    return { path: '/dashboard' }
   }
 
   if (to.meta.permission && !auth.has(to.meta.permission)) {

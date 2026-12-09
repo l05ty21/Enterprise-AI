@@ -27,6 +27,9 @@ from app.repositories.organization import OrganizationRepository  # 查企业
 from app.repositories.user import UserRepository  # 查用户/角色/权限
 from app.schemas.auth import (  # 出入参 schema
     CurrentUserOut,
+    ForgotPasswordResetRequest,
+    ForgotPasswordSendRequest,
+    ForgotPasswordSendResponse,
     LoginRequest,
     PasswordChangeRequest,
     ProfileUpdateRequest,
@@ -84,6 +87,18 @@ class AuthService:
         if user.status != 1:
             await self._record_login(org.id, user.id, "disabled", ip_address, user_agent)
             raise AuthError("账号已被禁用，请联系管理员")
+
+        # ④.5 企业订阅到期：非超管不可登录（平台租户 demo 豁免）
+        from app.services.billing import BillingService
+
+        roles = await self.users.roles_of(user.id)
+        is_super = any(role.code == SUPER_ADMIN_ROLE_CODE for role in roles)
+        billing = BillingService(self.session)
+        await billing.refresh_billing_status(org)
+        blocked = billing.org_login_blocked(org, is_platform_super_login=is_super)
+        if blocked:
+            await self._record_login(org.id, user.id, "failed", ip_address, user_agent)
+            raise AuthError(blocked)
 
         user.last_login_at = now_naive()  # 更新最后登录时间
         await self._record_login(org.id, user.id, "success", ip_address, user_agent)  # 成功日志
@@ -160,6 +175,17 @@ class AuthService:
             if is_superuser
             else await self.users.permission_codes_of(user.id)  # 普通：角色汇总
         )
+        # 平台超管不做企业人脸打卡，固定视为免检
+        face_registered = True if is_superuser else False
+        if not is_superuser:
+            try:
+                from app.services.attendance import AttendanceService
+
+                face_registered = await AttendanceService(
+                    self.session
+                ).is_face_registered(user.id)
+            except Exception:  # 人脸表未迁移或查询异常时，不阻断登录 /me
+                face_registered = False
         return CurrentUserOut(
             id=user.id,
             username=user.username,
@@ -173,6 +199,7 @@ class AuthService:
             department_name=dept.name if dept else None,
             is_superuser=is_superuser,
             must_change_password=bool(getattr(user, "must_change_password", 0)),  # 首次强制改密
+            face_registered=face_registered,
             roles=[RoleBrief.model_validate(role) for role in roles],  # 角色简要信息
             permissions=permissions,  # 前端菜单/按钮 has(code) 用
         )
@@ -190,13 +217,151 @@ class AuthService:
     async def update_profile(
         self, user: User, payload: ProfileUpdateRequest
     ) -> CurrentUserOut:
-        # 只更新客户端传了的字段（exclude_unset）
         data = payload.model_dump(exclude_unset=True)
-        if "email" in data and data["email"]:  # 改邮箱时查重
-            if await self.users.email_exists(user.organization_id, str(data["email"]), user.id):
-                raise BadRequestError("该邮箱已被其他用户使用")
-            data["email"] = str(data["email"])
-        for field, value in data.items():  # 逐字段写到 ORM 对象
+        email = str(data.get("email") or payload.email)
+        phone = str(data.get("phone") or payload.phone)
+        if await self.users.email_exists(user.organization_id, email, user.id):
+            raise BadRequestError("该邮箱已被其他用户使用")
+        if await self.users.phone_exists(user.organization_id, phone, user.id):
+            raise BadRequestError("该手机号已被其他用户使用")
+        data["email"] = email
+        data["phone"] = phone
+        for field, value in data.items():
             setattr(user, field, value)
-        await self.session.commit()  # 提交
-        return await self.build_current_user(user)  # 返回最新资料
+        await self.session.commit()
+        return await self.build_current_user(user)
+
+    @staticmethod
+    def _mask_target(channel: str, target: str) -> str:
+        if channel == "email":
+            name, _, domain = target.partition("@")
+            if not domain:
+                return "***"
+            keep = name[:2] if len(name) > 2 else name[:1]
+            return f"{keep}***@{domain}"
+        if len(target) >= 7:
+            return f"{target[:3]}****{target[-4:]}"
+        return "***"
+
+    async def send_password_reset_code(
+        self, payload: ForgotPasswordSendRequest
+    ) -> ForgotPasswordSendResponse:
+        import logging
+        import random
+        from datetime import timedelta
+
+        from app.models.attendance import PasswordResetCode
+
+        org = await self._resolve_org(payload.organization_code)
+        account = payload.account.strip()
+        if payload.channel == "email":
+            user = await self.users.get_by_email(org.id, account.lower())
+            if user is None:
+                user = await self.users.get_by_email(org.id, account)
+            target = (user.email if user else None) or account
+        else:
+            user = await self.users.get_by_phone(org.id, account)
+            target = (user.phone if user else None) or account
+
+        # 账号不存在时也先检查通道是否可用，避免「假成功」掩盖未配置/授权码错误
+        from app.notify import sms_configured, smtp_configured
+
+        if payload.channel == "email" and not smtp_configured():
+            raise BadRequestError(
+                "未配置邮件通道：请在 backend/.env 填写 SMTP 并重启后端"
+            )
+        if payload.channel == "phone" and not sms_configured():
+            raise BadRequestError(
+                "未配置短信通道：请在 backend/.env 填写互亿无线 "
+                "SMS_IHUYI_API_ID / SMS_IHUYI_API_KEY 并重启后端"
+            )
+
+        # 统一提示，避免枚举账号是否存在（不回传验证码、不真正发送）
+        if user is None or user.status != 1:
+            return ForgotPasswordSendResponse(
+                message="若该邮箱/手机号已绑定账号，验证码会发送到对应渠道，请查收",
+                channel=payload.channel,
+                masked_target=self._mask_target(payload.channel, account),
+                expires_in=600,
+                dev_code=None,
+            )
+
+        code = f"{random.randint(0, 999999):06d}"
+        row = PasswordResetCode(
+            organization_id=org.id,
+            user_id=user.id,
+            channel=payload.channel,
+            target=target,
+            code=code,
+            expires_at=now_naive() + timedelta(minutes=10),
+            used=0,
+        )
+        self.session.add(row)
+        await self.session.commit()
+
+        from app.notify import send_password_reset_email, send_sms_code
+
+        # 真实发送：邮件走 SMTP，手机走阿里云短信；失败则报错，不假装已发送
+        if payload.channel == "email":
+            await send_password_reset_email(to=str(target), code=code, minutes=10)
+            from app.core.config import settings as _settings
+
+            sender = _settings.SMTP_FROM.strip()
+            message = (
+                f"验证码已发送到邮箱，请查收（含垃圾箱）。"
+                f"发件邮箱：{sender}；若长时间未收到，多为邮箱拦截，可把账号邮箱改成与发件邮箱相同后再试"
+            )
+        else:
+            await send_sms_code(phone=str(target), code=code)
+            message = "验证码已发送到手机，请查收短信"
+
+        logging.getLogger("app.auth").info(
+            "密码重置验证码已发送 org=%s user=%s channel=%s target=%s",
+            org.code,
+            user.username,
+            payload.channel,
+            self._mask_target(payload.channel, str(target)),
+        )
+        return ForgotPasswordSendResponse(
+            message=message,
+            channel=payload.channel,
+            masked_target=self._mask_target(payload.channel, str(target)),
+            expires_in=600,
+            # 真实通道下不回传验证码，避免接口泄露
+            dev_code=None,
+        )
+
+    async def reset_password_with_code(self, payload: ForgotPasswordResetRequest) -> None:
+        from sqlalchemy import select
+
+        from app.models.attendance import PasswordResetCode
+
+        org = await self._resolve_org(payload.organization_code)
+        account = payload.account.strip()
+        if payload.channel == "email":
+            user = await self.users.get_by_email(org.id, account.lower())
+            if user is None:
+                user = await self.users.get_by_email(org.id, account)
+        else:
+            user = await self.users.get_by_phone(org.id, account)
+        if user is None or user.status != 1:
+            raise AuthError("验证码无效或已过期")
+
+        row = await self.session.scalar(
+            select(PasswordResetCode)
+            .where(
+                PasswordResetCode.user_id == user.id,
+                PasswordResetCode.channel == payload.channel,
+                PasswordResetCode.code == payload.code.strip(),
+                PasswordResetCode.used == 0,
+            )
+            .order_by(PasswordResetCode.id.desc())
+            .limit(1)
+        )
+        if row is None or row.expires_at <= now_naive():
+            raise AuthError("验证码无效或已过期")
+
+        row.used = 1
+        user.password_hash = hash_password(payload.new_password)
+        user.must_change_password = 0
+        await self.session.commit()
