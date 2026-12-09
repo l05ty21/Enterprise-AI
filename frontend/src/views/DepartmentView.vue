@@ -198,6 +198,11 @@ function onNodeClick(data: DepartmentNode): void {
   selectedId.value = data.id
 }
 
+function formatRoles(roles: UserItem['roles'] | undefined): string {
+  if (!roles?.length) return '—'
+  return roles.map((item) => item.name).join('、')
+}
+
 function formatTime(value: string | null | undefined): string {
   if (!value) return '—'
   return value.replace('T', ' ').slice(0, 19)
@@ -337,7 +342,7 @@ onMounted(async () => {
                 <el-table-column prop="username" label="用户名" min-width="120" />
                 <el-table-column label="角色" min-width="140">
                   <template #default="{ row }">
-                    {{ row.roles?.map((item) => item.name).join('、') || '—' }}
+                    {{ formatRoles(row.roles) }}
                   </template>
                 </el-table-column>
                 <el-table-column label="状态" width="90" align="center">

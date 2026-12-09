@@ -31,6 +31,8 @@ function shortTime(value: string): string {
   })
 }
 
+type ChartLabel = { i: number; text: string }
+
 /** 简易 SVG 折线（不依赖 echarts，避免依赖未安装导致整页白屏） */
 const chartGeometry = computed(() => {
   const points = history.value
@@ -39,9 +41,20 @@ const chartGeometry = computed(() => {
   const pad = { top: 28, right: 24, bottom: 36, left: 48 }
   const innerW = width - pad.left - pad.right
   const innerH = height - pad.top - pad.bottom
+  const xAtEmpty = (_i: number) => pad.left
 
   if (!points.length) {
-    return { width, height, pad, tempPath: '', humPath: '', thresholdY: 0, labels: [] as string[], ticks: [] as number[] }
+    return {
+      width,
+      height,
+      pad,
+      tempPath: '',
+      humPath: '',
+      thresholdY: 0,
+      labels: [] as ChartLabel[],
+      ticks: [] as number[],
+      xAt: xAtEmpty,
+    }
   }
 
   const temps = points.map((p) => p.temperature)

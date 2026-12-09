@@ -269,14 +269,14 @@ async function handleUpload(options: UploadRequestOptions): Promise<void> {
   } catch (error) {
     // element-plus 的 onError 期望 UploadAjaxError，这里只关心「让上传组件进入失败态」
     ;(options.onError as (err: unknown) => void)(error)
-    const checkpoint = lastCheckpoint.value
+    const checkpoint: ResumableProgress | null = lastCheckpoint.value
     const reason = resolveErrorMessage(error, '上传失败')
     // 分片已齐时失败多半是合并/向量化，不是网络中断；文案要和真实阶段一致
-    if (checkpoint?.phase === 'merging') {
+    if (checkpoint && checkpoint.phase === 'merging') {
       ElMessage.error(
         `${reason}。分片已全部上传，再次选择同一文件将重试合并入库（无需重传分片）。`,
       )
-    } else if (checkpoint?.positionLabel) {
+    } else if (checkpoint && checkpoint.positionLabel) {
       ElMessage.error(
         `${reason}。断点：${checkpoint.positionLabel}。请再次选择同一文件从断点续传。`,
       )
